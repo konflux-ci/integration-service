@@ -123,3 +123,34 @@ Record namespace, component names, batch ID, and PLR name in [KFLUXSE-491](https
 ## Automated CI counterpart
 
 `make test` runs the `Nudge batch Phase 2 happy path (ADR 0072)` spec in `tekton/nudging/nudge_batch_fire_test.go`, which walks the same lifecycle with a fake client and patches `fireAt` into the past instead of waiting on a real debounce timer.
+
+## Restart recovery
+
+Verify that active batches survive an integration-service controller restart.
+
+### Accumulating batch
+
+1. Trigger a successful source build and wait for an `Accumulating` entry in
+   `status.activeBatches`.
+2. Scale the integration-service controller to zero replicas, then restore its
+   previous replica count.
+3. Wait for `fireAt`. The batch must retain its accumulated entries, create the
+   aggregated nudge PipelineRun, and become `Firing`.
+
+### Firing batch with a deleted PipelineRun
+
+1. Wait for a batch to be `Firing`, then delete its
+   `.status.activeBatches[].nudgePipelineRun`.
+2. Restart the controller by scaling it down and back up.
+3. Confirm the batch stays `Firing`, its `retryCount` increments, and its
+   `nudgePipelineRun` changes to the `-retry1` PipelineRun. If the controller
+   crashed after creating that retry but before patching status, the next
+   reconciliation adopts the existing retry PipelineRun instead of creating a
+   duplicate.
+
+List PipelineRuns carrying a batch ID annotation:
+
+```bash
+kubectl get pipelinerun -n <tenant-ns> -o json | \
+  jq -r '.items[] | select(.metadata.annotations["build.konflux-ci.dev/batch-id"] != null) | .metadata.name'
+```

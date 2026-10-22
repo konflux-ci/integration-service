@@ -506,6 +506,153 @@ var _ = Describe("Nudge batch firing integration", func() {
 		Expect(updated.Status.ActiveBatches[0].RetryCount).To(Equal(int32(1)))
 		Expect(updated.Status.ActiveBatches[0].NudgePipelineRun).To(Equal(BatchedNudgePipelineRunName("retry-batch", 1)))
 	})
+
+	It("recovers a missing firing PipelineRun by creating retry1", func() {
+		buildPLR := buildPLRWithResults("missing-plr-build")
+		now := metav1.Now()
+		batchID := "missing-plr-batch"
+		nudgeConfig := &v1beta2.NudgeConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: v1beta2.NudgeConfigSingletonName, Namespace: namespace},
+			Spec:       v1beta2.NudgeConfigSpec{TargetConfig: []v1beta2.TargetConfig{{Target: targetName, BatchPolicy: &v1beta2.BatchPolicy{}}}},
+			Status: v1beta2.NudgeConfigStatus{ActiveBatches: []v1beta2.ActiveBatch{{
+				Target: targetName, BatchID: batchID, Phase: v1beta2.BatchPhaseFiring,
+				NudgePipelineRun: BatchedNudgePipelineRunName(batchID, 0),
+				CreatedAt:        now, HardDeadline: metav1.NewTime(now.Add(time.Hour)),
+				Accumulated: []v1beta2.AccumulatedEntry{{From: sourceName, ImageDigest: sampleDigest, BuildPipelineRun: buildPLR.Name, CapturedAt: now, BuildServiceAccountName: defaultSAName}},
+			}}},
+		}
+		c := batchFireClient(nudgeConfig, buildPLR)
+
+		Expect(ProcessFiringNudgeBatches(ctx, c, nudgeConfig)).To(Succeed())
+
+		updated := &v1beta2.NudgeConfig{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(nudgeConfig), updated)).To(Succeed())
+		batch := updated.Status.ActiveBatches[0]
+		Expect(batch.Phase).To(Equal(v1beta2.BatchPhaseFiring))
+		Expect(batch.RetryCount).To(Equal(int32(1)))
+		Expect(batch.NudgePipelineRun).To(Equal(BatchedNudgePipelineRunName(batchID, 1)))
+		Expect(c.Get(ctx, types.NamespacedName{Name: batch.NudgePipelineRun, Namespace: namespace}, &tektonv1.PipelineRun{})).To(Succeed())
+	})
+
+	It("fails a missing firing PipelineRun after the retry budget is exhausted", func() {
+		buildPLR := buildPLRWithResults("missing-plr-retry-limit-build")
+		nudgeConfig := dueBatchNudgeConfig(buildPLR.Name)
+		batch := &nudgeConfig.Status.ActiveBatches[0]
+		batch.Phase = v1beta2.BatchPhaseFiring
+		batch.RetryCount = maxBatchNudgePLRRetries
+
+		c := batchFireClient(nudgeConfig, buildPLR)
+
+		Expect(ProcessFiringNudgeBatches(ctx, c, nudgeConfig)).To(Succeed())
+
+		updated := &v1beta2.NudgeConfig{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(nudgeConfig), updated)).To(Succeed())
+		batch = &updated.Status.ActiveBatches[0]
+		Expect(batch.Phase).To(Equal(v1beta2.BatchPhaseFailed))
+		Expect(batch.RetryCount).To(Equal(int32(maxBatchNudgePLRRetries)))
+		Expect(batch.Message).To(ContainSubstring("missing after"))
+	})
+
+	It("returns a non-NotFound error while reading a firing PipelineRun", func() {
+		buildPLR := buildPLRWithResults("firing-plr-read-error-build")
+		nudgeConfig := dueBatchNudgeConfig(buildPLR.Name)
+		batch := &nudgeConfig.Status.ActiveBatches[0]
+		batch.Phase = v1beta2.BatchPhaseFiring
+		base := batchFireClient(nudgeConfig, buildPLR)
+
+		withWatch, ok := base.(client.WithWatch)
+		Expect(ok).To(BeTrue(), "the fake client must support watches for the interceptor wrapper")
+		readErr := errors.New("etcd unavailable")
+		c := interceptor.NewClient(withWatch, interceptor.Funcs{
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, isPipelineRun := obj.(*tektonv1.PipelineRun); isPipelineRun && key.Name == batch.NudgePipelineRun {
+					return readErr
+				}
+				return cl.Get(ctx, key, obj, opts...)
+			},
+		})
+
+		Expect(ProcessFiringNudgeBatches(ctx, c, nudgeConfig)).To(MatchError(ContainSubstring("loading nudge PipelineRun")))
+	})
+
+	It("returns an error when re-firing a missing PipelineRun fails", func() {
+		buildPLR := buildPLRWithResults("missing-plr-refire-error-build")
+		nudgeConfig := dueBatchNudgeConfig(buildPLR.Name)
+		nudgeConfig.Status.ActiveBatches[0].Phase = v1beta2.BatchPhaseFiring
+		base := batchFireClient(nudgeConfig, buildPLR)
+
+		withWatch, ok := base.(client.WithWatch)
+		Expect(ok).To(BeTrue(), "the fake client must support watches for the interceptor wrapper")
+		componentErr := errors.New("component cache unavailable")
+		c := interceptor.NewClient(withWatch, interceptor.Funcs{
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, isComponent := obj.(*applicationapiv1alpha1.Component); isComponent && key.Name == targetName {
+					return componentErr
+				}
+				return cl.Get(ctx, key, obj, opts...)
+			},
+		})
+
+		Expect(ProcessFiringNudgeBatches(ctx, c, nudgeConfig)).To(MatchError(ContainSubstring("re-firing batch")))
+	})
+
+	It("returns an error when re-firing a failed PipelineRun fails", func() {
+		buildPLR := buildPLRWithResults("failed-plr-refire-error-build")
+		nudgeConfig := dueBatchNudgeConfig(buildPLR.Name)
+		batch := &nudgeConfig.Status.ActiveBatches[0]
+		batch.Phase = v1beta2.BatchPhaseFiring
+		completedAt := metav1.Now()
+		failedPLR := &tektonv1.PipelineRun{
+			ObjectMeta: metav1.ObjectMeta{Name: batch.NudgePipelineRun, Namespace: namespace},
+			Status: tektonv1.PipelineRunStatus{
+				PipelineRunStatusFields: tektonv1.PipelineRunStatusFields{CompletionTime: &completedAt},
+				Status:                  v1.Status{Conditions: v1.Conditions{{Type: apis.ConditionSucceeded, Status: "False"}}},
+			},
+		}
+		base := batchFireClient(nudgeConfig, buildPLR, failedPLR)
+
+		withWatch, ok := base.(client.WithWatch)
+		Expect(ok).To(BeTrue(), "the fake client must support watches for the interceptor wrapper")
+		componentErr := errors.New("component cache unavailable")
+		c := interceptor.NewClient(withWatch, interceptor.Funcs{
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, isComponent := obj.(*applicationapiv1alpha1.Component); isComponent && key.Name == targetName {
+					return componentErr
+				}
+				return cl.Get(ctx, key, obj, opts...)
+			},
+		})
+
+		Expect(ProcessFiringNudgeBatches(ctx, c, nudgeConfig)).To(MatchError(ContainSubstring("re-firing failed batch")))
+	})
+
+	It("adopts retry1 after a crash between its creation and the status patch", func() {
+		buildPLR := buildPLRWithResults("adopt-retry-build")
+		now := metav1.Now()
+		batchID := "adopt-retry-batch"
+		retryName := BatchedNudgePipelineRunName(batchID, 1)
+		nudgeConfig := &v1beta2.NudgeConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: v1beta2.NudgeConfigSingletonName, Namespace: namespace},
+			Spec:       v1beta2.NudgeConfigSpec{TargetConfig: []v1beta2.TargetConfig{{Target: targetName, BatchPolicy: &v1beta2.BatchPolicy{}}}},
+			Status: v1beta2.NudgeConfigStatus{ActiveBatches: []v1beta2.ActiveBatch{{
+				Target: targetName, BatchID: batchID, Phase: v1beta2.BatchPhaseFiring,
+				NudgePipelineRun: BatchedNudgePipelineRunName(batchID, 0),
+				CreatedAt:        now, HardDeadline: metav1.NewTime(now.Add(time.Hour)),
+				Accumulated: []v1beta2.AccumulatedEntry{{From: sourceName, ImageDigest: sampleDigest, BuildPipelineRun: buildPLR.Name, CapturedAt: now, BuildServiceAccountName: defaultSAName}},
+			}}},
+		}
+		retryPLR := &tektonv1.PipelineRun{ObjectMeta: metav1.ObjectMeta{Name: retryName, Namespace: namespace}}
+		c := batchFireClient(nudgeConfig, buildPLR, retryPLR)
+
+		Expect(ProcessFiringNudgeBatches(ctx, c, nudgeConfig)).To(Succeed())
+
+		updated := &v1beta2.NudgeConfig{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(nudgeConfig), updated)).To(Succeed())
+		batch := updated.Status.ActiveBatches[0]
+		Expect(batch.Phase).To(Equal(v1beta2.BatchPhaseFiring))
+		Expect(batch.RetryCount).To(Equal(int32(1)))
+		Expect(batch.NudgePipelineRun).To(Equal(retryName))
+	})
 })
 
 // ADR 0072 Phase 2 happy path: accumulate builds, fire aggregated Renovate PLR, complete on PLR success.

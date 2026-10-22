@@ -261,8 +261,25 @@ func ProcessFiringNudgeBatches(ctx context.Context, c client.Client, nudgeConfig
 				continue
 			}
 			plr := &tektonv1.PipelineRun{}
-			if err := c.Get(ctx, types.NamespacedName{Name: batch.NudgePipelineRun, Namespace: nudgeConfig.Namespace}, plr); err != nil {
-				return fmt.Errorf("loading nudge PipelineRun %q for batch %q: %w", batch.NudgePipelineRun, batch.BatchID, err)
+			key := types.NamespacedName{Name: batch.NudgePipelineRun, Namespace: nudgeConfig.Namespace}
+			if err := getWithNotFoundRetry(ctx, c, key, plr); err != nil {
+				if !apierrors.IsNotFound(err) {
+					return fmt.Errorf("loading nudge PipelineRun %q for batch %q: %w", batch.NudgePipelineRun, batch.BatchID, err)
+				}
+				// PLR was deleted (e.g. after a controller restart or manual removal). Re-fire as a retry
+				// so the batch is not permanently stuck. CreateBatchedNudgePipelineRun is AlreadyExists-safe.
+				if batch.RetryCount >= maxBatchNudgePLRRetries {
+					batch.Phase = v1beta2.BatchPhaseFailed
+					batch.Message = fmt.Sprintf("nudge PipelineRun %s missing after %d retries", batch.NudgePipelineRun, maxBatchNudgePLRRetries)
+					changed = true
+					continue
+				}
+				batch.RetryCount++
+				if retryErr := retryFiringBatch(ctx, c, latest, batch); retryErr != nil {
+					return fmt.Errorf("re-firing batch %q after nudge PipelineRun %q was deleted: %w", batch.BatchID, key.Name, retryErr)
+				}
+				changed = true
+				continue
 			}
 			if plr.Status.CompletionTime == nil {
 				continue
@@ -290,8 +307,7 @@ func ProcessFiringNudgeBatches(ctx context.Context, c client.Client, nudgeConfig
 			}
 			batch.RetryCount++
 			if err := retryFiringBatch(ctx, c, latest, batch); err != nil {
-				batch.Phase = v1beta2.BatchPhaseFailed
-				batch.Message = err.Error()
+				return fmt.Errorf("re-firing failed batch %q: %w", batch.BatchID, err)
 			}
 			changed = true
 		}
