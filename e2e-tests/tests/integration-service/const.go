@@ -29,6 +29,19 @@ const (
 	componentRepoNameForGroupIntegration   = "konflux-test-integration-clone"
 	componentRepoNameForStatusReporting    = "konflux-test-integration-status-report"
 
+	// prebuilt PLR dummy file paths
+	statusReportingDummyPRFilePath        = ".e2e/status-reporting/prebuilt-plr-pr.txt"
+	gitlabStatusReportingDummyMRFilePath  = ".e2e/status-reporting/prebuilt-plr-mr.txt"
+	forgejoStatusReportingDummyPRFilePath = ".e2e/status-reporting/prebuilt-plr-pr.txt"
+
+	// e2e image locations
+	prebuiltImageForGeneralIntegration   = "quay.io/redhat-appstudio-qe/integ-svc-e2e"
+	prebuiltImageForStatusReporting      = "quay.io/redhat-appstudio-qe/integ-svc-status-report-e2e"
+	prebuiltImageForGroupIntegration     = "quay.io/redhat-appstudio-qe/integ-svc-clone-e2e"
+	prebuiltImageForMultiComponentGo     = "quay.io/redhat-appstudio-qe/integ-svc-multi-go-e2e"
+	prebuiltImageForMultiComponentPython = "quay.io/redhat-appstudio-qe/integ-svc-multi-python-e2e"
+	e2eImageTag                          = "latest"
+
 	multiComponentRepoNameForGroupSnapshot = "group-snapshot-multi-component"
 	multiComponentDefaultBranch            = "onboarding"
 	multiComponentGitRevision              = "3e28382b033d5bb9b8653fd976e95d4170576ecb"
@@ -60,6 +73,7 @@ const (
 	pipelinerunFinalizerByIntegrationService = helpers.IntegrationPipelineRunFinalizer
 	snapshotRerunLabel                       = gitops.SnapshotIntegrationTestRun
 	snapshotCreationReport                   = helpers.SnapshotCreationReportAnnotation
+	createSnapshotStatusAnnotation           = helpers.CreateSnapshotAnnotationName
 	pipelinesAsCodeGitProviderAnnotation     = gitops.PipelineAsCodeGitProviderAnnotation
 	chainsSignedAnnotation                   = tektonconsts.PipelineRunChainsSignedAnnotation
 

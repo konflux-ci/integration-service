@@ -224,6 +224,23 @@ const (
 	// nudge PLR creation is safe because Renovate is idempotent.
 	NudgeProcessedAnnotation = "test.appstudio.openshift.io/component-nudge-processed"
 
+	// The following NudgeSkip* constants are the sentinel values written to NudgeProcessedAnnotation
+	// when the buildpipeline controller decides NOT to create a nudge PipelineRun. On success the
+	// controller instead writes the comma-separated list of nudged component names.
+
+	// NudgeSkipNoMatchingEdges indicates no matching nudge edges were found for the component.
+	NudgeSkipNoMatchingEdges = "no-matching-edges"
+	// NudgeSkipNoValidTargets indicates no valid nudge targets were found.
+	NudgeSkipNoValidTargets = "no-valid-targets"
+	// NudgeSkipBuildResultError indicates the build result could not be read.
+	NudgeSkipBuildResultError = "build-result-error"
+	// NudgeSkipCredentialsError indicates an error occurred while resolving credentials.
+	NudgeSkipCredentialsError = "credentials-error"
+	// NudgeSkipNoCredentials indicates no credentials were found.
+	NudgeSkipNoCredentials = "no-credentials"
+	// NudgeSkipCredentialsUnavailable indicates credentials were found but unavailable.
+	NudgeSkipCredentialsUnavailable = "credentials-unavailable"
+
 	// NudgeSimpleBranchAnnotation on a Component controls simplified branch naming for nudge PRs
 	NudgeSimpleBranchAnnotation = "build.appstudio.openshift.io/build-nudge-simple-branch"
 

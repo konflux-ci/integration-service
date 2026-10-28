@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -29,6 +30,11 @@ var (
 	shortTimeout     = time.Duration(10 * time.Minute)
 	superLongTimeout = time.Duration(20 * time.Minute)
 )
+
+// ErrNoIntegrationPipelineRunFound is returned by GetIntegrationPipelineRun when no integration
+// test PipelineRun exists for the given scenario/snapshot. It is a sentinel error so callers can
+// distinguish "the PipelineRun was never created" from a genuine API/list failure.
+var ErrNoIntegrationPipelineRunFound = fmt.Errorf("no integration pipelinerun found")
 
 // GetComponentPipeline returns the pipeline for a given component labels.
 // In case of failure, this function retries till it gets timed out.
@@ -91,7 +97,7 @@ func (i *IntegrationController) GetIntegrationPipelineRun(integrationTestScenari
 		return &list.Items[0], nil
 	}
 
-	return &tektonv1.PipelineRun{}, fmt.Errorf("no pipelinerun found for integrationTestScenario %s (snapshot: %s, namespace: %s)", integrationTestScenarioName, snapshotName, namespace)
+	return &tektonv1.PipelineRun{}, fmt.Errorf("no pipelinerun found for integrationTestScenario %s (snapshot: %s, namespace: %s): %w", integrationTestScenarioName, snapshotName, namespace, ErrNoIntegrationPipelineRunFound)
 }
 
 // WaitForIntegrationPipelineToGetStarted wait for given integration pipeline to get started.
@@ -290,9 +296,26 @@ func (i *IntegrationController) WaitForBuildPipelineToBeFinished(testNamespace, 
 	})
 }
 
+// IsIntegrationPipelinerunCancelled reports whether the integration test PipelineRun for the given
+// scenario and snapshot is cancelled.
+//
+// Contract: this function treats a never-created PipelineRun (ErrNoIntegrationPipelineRunFound) as
+// cancelled, because a snapshot can be superseded and cancelled before its integration test
+// PipelineRun is ever created. Callers MUST therefore first confirm that the snapshot itself is
+// cancelled (e.g. via its cancellation condition) before relying on this result; otherwise a
+// snapshot whose PipelineRun has simply not been created yet would be misreported as cancelled.
 func (i *IntegrationController) IsIntegrationPipelinerunCancelled(integrationTestScenarioName string, snapshot *appstudioApi.Snapshot) (bool, error) {
 	pipelinerun, err := i.GetIntegrationPipelineRun(integrationTestScenarioName, snapshot.Name, snapshot.Namespace)
 	if err != nil {
+		// A snapshot can be superseded and cancelled before its integration test PipelineRun is ever
+		// created. This is common in the prebuilt-PipelineRun flow where new snapshots are created only
+		// seconds apart, so an intermediate snapshot is cancelled while its scenario status is still
+		// "Pending". A cancelled snapshot with no integration PipelineRun is a valid cancellation
+		// outcome - there is simply nothing to cancel - so callers that have already confirmed the
+		// snapshot is cancelled should treat this as cancelled rather than an error.
+		if errors.Is(err, ErrNoIntegrationPipelineRunFound) {
+			return true, nil
+		}
 		return false, err
 	}
 	if !pipelinerun.Status.GetCondition(apis.ConditionSucceeded).IsUnknown() || pipelinerun.Spec.Status == tektonv1.PipelineRunSpecStatusCancelledRunFinally {
