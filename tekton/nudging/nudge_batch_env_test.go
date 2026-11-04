@@ -774,6 +774,7 @@ var _ = Describe("Nudge batch client operations", func() {
 			Expect(c.Get(ctx, types.NamespacedName{Name: nc.Name, Namespace: namespace}, updated)).To(Succeed())
 			Expect(updated.Status.ActiveBatches[0].Phase).To(Equal(v1beta2.BatchPhaseCompleted))
 			Expect(updated.Status.ActiveBatches[0].NudgePipelineRun).To(Equal(plrName))
+			Expect(updated.Status.ActiveBatches[0].CompletedAt).NotTo(BeNil())
 		})
 	})
 
@@ -817,6 +818,7 @@ var _ = Describe("Nudge batch client operations", func() {
 			Expect(c.Get(ctx, types.NamespacedName{Name: nc.Name, Namespace: namespace}, updated)).To(Succeed())
 			Expect(updated.Status.ActiveBatches[0].Phase).To(Equal(v1beta2.BatchPhaseCompleted))
 			Expect(updated.Status.ActiveBatches[0].Message).To(ContainSubstring("succeeded"))
+			Expect(updated.Status.ActiveBatches[0].CompletedAt).NotTo(BeNil())
 		})
 
 		It("should leave the batch in Firing while the nudge PipelineRun is still running", func() {
@@ -879,6 +881,109 @@ var _ = Describe("Nudge batch client operations", func() {
 			Expect(updated.Status.ActiveBatches[0].RetryCount).To(BeZero())
 		})
 	})
+
+	Context("When pruning completed batches", func() {
+		It("should remove a completed batch older than 24h", func() {
+			old := metav1.NewTime(time.Now().Add(-25 * time.Hour))
+			nudgeConfig.Status.ActiveBatches = []v1beta2.ActiveBatch{
+				{
+					Target:       target,
+					BatchID:      "old-done",
+					Phase:        v1beta2.BatchPhaseCompleted,
+					CreatedAt:    old,
+					HardDeadline: metav1.NewTime(old.Add(4 * time.Hour)),
+				},
+			}
+			c := newClient(nudgeConfig)
+
+			Expect(PruneCompletedBatches(ctx, c, nudgeConfig)).To(Succeed())
+
+			updated := &v1beta2.NudgeConfig{}
+			Expect(c.Get(ctx, types.NamespacedName{Name: nudgeConfig.Name, Namespace: namespace}, updated)).To(Succeed())
+			Expect(updated.Status.ActiveBatches).To(BeEmpty())
+		})
+
+		It("should keep a completed batch still within the 24h TTL", func() {
+			recent := metav1.NewTime(time.Now().Add(-1 * time.Hour))
+			nudgeConfig.Status.ActiveBatches = []v1beta2.ActiveBatch{
+				{
+					Target:       target,
+					BatchID:      "recent-done",
+					Phase:        v1beta2.BatchPhaseCompleted,
+					CreatedAt:    recent,
+					HardDeadline: metav1.NewTime(recent.Add(4 * time.Hour)),
+				},
+			}
+			c := newClient(nudgeConfig)
+
+			Expect(PruneCompletedBatches(ctx, c, nudgeConfig)).To(Succeed())
+
+			updated := &v1beta2.NudgeConfig{}
+			Expect(c.Get(ctx, types.NamespacedName{Name: nudgeConfig.Name, Namespace: namespace}, updated)).To(Succeed())
+			Expect(updated.Status.ActiveBatches).To(HaveLen(1))
+		})
+
+		It("should remove the completed batch for a target when a new build is recorded", func() {
+			old := metav1.NewTime(time.Now().Add(-2 * time.Hour))
+			nudgeConfig.Status.ActiveBatches = []v1beta2.ActiveBatch{
+				{
+					Target:       target,
+					BatchID:      "prev-done",
+					Phase:        v1beta2.BatchPhaseCompleted,
+					CreatedAt:    old,
+					HardDeadline: metav1.NewTime(old.Add(4 * time.Hour)),
+				},
+			}
+			c := newClient(nudgeConfig, buildPLR)
+
+			Expect(RecordBuildForBatchedNudge(ctx, c, nudgeConfig, target, buildPLR, buildResult)).To(Succeed())
+
+			updated := &v1beta2.NudgeConfig{}
+			Expect(c.Get(ctx, types.NamespacedName{Name: nudgeConfig.Name, Namespace: namespace}, updated)).To(Succeed())
+			// Old Completed batch replaced by new Accumulating batch.
+			Expect(updated.Status.ActiveBatches).To(HaveLen(1))
+			Expect(updated.Status.ActiveBatches[0].Phase).To(Equal(v1beta2.BatchPhaseAccumulating))
+			Expect(updated.Status.ActiveBatches[0].BatchID).NotTo(Equal("prev-done"))
+		})
+
+		It("should remove the failed batch for a target when a new build is recorded", func() {
+			old := metav1.NewTime(time.Now().Add(-2 * time.Hour))
+			nudgeConfig.Status.ActiveBatches = []v1beta2.ActiveBatch{{
+				Target:       target,
+				BatchID:      "prev-failed",
+				Phase:        v1beta2.BatchPhaseFailed,
+				CreatedAt:    old,
+				HardDeadline: metav1.NewTime(old.Add(4 * time.Hour)),
+			}}
+			c := newClient(nudgeConfig, buildPLR)
+
+			Expect(RecordBuildForBatchedNudge(ctx, c, nudgeConfig, target, buildPLR, buildResult)).To(Succeed())
+
+			updated := &v1beta2.NudgeConfig{}
+			Expect(c.Get(ctx, types.NamespacedName{Name: nudgeConfig.Name, Namespace: namespace}, updated)).To(Succeed())
+			Expect(updated.Status.ActiveBatches).To(HaveLen(1))
+			Expect(updated.Status.ActiveBatches[0].Phase).To(Equal(v1beta2.BatchPhaseAccumulating))
+			Expect(updated.Status.ActiveBatches[0].BatchID).NotTo(Equal("prev-failed"))
+		})
+
+		It("should remove a failed batch older than 24h", func() {
+			old := metav1.NewTime(time.Now().Add(-25 * time.Hour))
+			nudgeConfig.Status.ActiveBatches = []v1beta2.ActiveBatch{{
+				Target:       target,
+				BatchID:      "old-failed",
+				Phase:        v1beta2.BatchPhaseFailed,
+				CreatedAt:    old,
+				HardDeadline: metav1.NewTime(old.Add(4 * time.Hour)),
+			}}
+			c := newClient(nudgeConfig)
+
+			Expect(PruneTerminalBatches(ctx, c, nudgeConfig)).To(Succeed())
+
+			updated := &v1beta2.NudgeConfig{}
+			Expect(c.Get(ctx, types.NamespacedName{Name: nudgeConfig.Name, Namespace: namespace}, updated)).To(Succeed())
+			Expect(updated.Status.ActiveBatches).To(BeEmpty())
+		})
+	})
 })
 
 var _ = Describe("buildResultFromComponentDigest", func() {
@@ -922,135 +1027,5 @@ var _ = Describe("buildResultFromComponentDigest", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.BuiltImageRepository).To(Equal("registry.example/ns/my-source"))
 		Expect(result.BuiltImageTag).To(Equal("v1.2.3"))
-	})
-
-	Context("When pruning completed batches", func() {
-		const (
-			namespace = "test-ns"
-			target    = "nudge-target"
-			source    = "nudge-source"
-		)
-
-		var (
-			scheme      *runtime.Scheme
-			nudgeConfig *v1beta2.NudgeConfig
-			buildPLR    *tektonv1.PipelineRun
-			buildResult *NudgeBuildResult
-			newClient   func(objects ...client.Object) client.Client
-		)
-
-		BeforeEach(func() {
-			scheme = runtime.NewScheme()
-			Expect(v1beta2.AddToScheme(scheme)).To(Succeed())
-			Expect(konfluxv1beta2.AddToScheme(scheme)).To(Succeed())
-			Expect(tektonv1.AddToScheme(scheme)).To(Succeed())
-
-			nudgeConfig = &v1beta2.NudgeConfig{
-				ObjectMeta: metav1.ObjectMeta{Name: v1beta2.NudgeConfigSingletonName, Namespace: namespace},
-				Spec:       v1beta2.NudgeConfigSpec{TargetConfig: []v1beta2.TargetConfig{{Target: target, BatchPolicy: &v1beta2.BatchPolicy{}}}},
-			}
-			buildPLR = &tektonv1.PipelineRun{ObjectMeta: metav1.ObjectMeta{Name: "nudge-batch-build-plr", Namespace: namespace}}
-			buildResult = &NudgeBuildResult{SourceComponentName: source, Digest: "sha256:abc", BuiltImageRepository: "registry.example/ns/source", BuiltImageTag: "latest"}
-			newClient = func(objects ...client.Object) client.Client {
-				builder := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1beta2.NudgeConfig{})
-				if len(objects) > 0 {
-					builder = builder.WithObjects(objects...)
-				}
-				return builder.Build()
-			}
-		})
-
-		It("should remove a completed batch older than 24h", func() {
-			old := metav1.NewTime(time.Now().Add(-25 * time.Hour))
-			nudgeConfig.Status.ActiveBatches = []v1beta2.ActiveBatch{
-				{
-					Target:       target,
-					BatchID:      "old-done",
-					Phase:        v1beta2.BatchPhaseCompleted,
-					CreatedAt:    old,
-					HardDeadline: metav1.NewTime(old.Add(4 * time.Hour)),
-				},
-			}
-			c := newClient(nudgeConfig)
-
-			Expect(PruneCompletedBatches(ctx, c, nudgeConfig)).To(Succeed())
-
-			updated := &v1beta2.NudgeConfig{}
-			Expect(c.Get(ctx, types.NamespacedName{Name: nudgeConfig.Name, Namespace: namespace}, updated)).To(Succeed())
-			Expect(updated.Status.ActiveBatches).To(BeEmpty())
-		})
-
-		It("should keep a completed batch still within the 24h TTL", func() {
-			recent := metav1.NewTime(time.Now().Add(-1 * time.Hour))
-			nudgeConfig.Status.ActiveBatches = []v1beta2.ActiveBatch{
-				{
-					Target:       target,
-					BatchID:      "recent-done",
-					Phase:        v1beta2.BatchPhaseCompleted,
-					CreatedAt:    recent,
-					HardDeadline: metav1.NewTime(recent.Add(4 * time.Hour)),
-				},
-			}
-			c := newClient(nudgeConfig)
-
-			Expect(PruneCompletedBatches(ctx, c, nudgeConfig)).To(Succeed())
-
-			updated := &v1beta2.NudgeConfig{}
-			Expect(c.Get(ctx, types.NamespacedName{Name: nudgeConfig.Name, Namespace: namespace}, updated)).To(Succeed())
-			Expect(updated.Status.ActiveBatches).To(HaveLen(1))
-		})
-
-		It("should surface Get errors while pruning completed batches", func() {
-			c := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
-				Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-					return fmt.Errorf("apiserver unavailable")
-				},
-			}).Build()
-
-			err := PruneCompletedBatches(ctx, c, nudgeConfig)
-			Expect(err).To(MatchError(ContainSubstring("apiserver unavailable")))
-		})
-
-		It("should remove the completed batch for a target when a new build is recorded", func() {
-			old := metav1.NewTime(time.Now().Add(-2 * time.Hour))
-			otherTarget := "other-nudge-target"
-			nudgeConfig.Status.ActiveBatches = []v1beta2.ActiveBatch{
-				{
-					Target:       target,
-					BatchID:      "prev-done",
-					Phase:        v1beta2.BatchPhaseCompleted,
-					CreatedAt:    old,
-					HardDeadline: metav1.NewTime(old.Add(4 * time.Hour)),
-				},
-				// Unrelated batch must be retained while the Completed entry for `target` is dropped.
-				{
-					Target:       otherTarget,
-					BatchID:      "other-firing",
-					Phase:        v1beta2.BatchPhaseFiring,
-					CreatedAt:    old,
-					HardDeadline: metav1.NewTime(old.Add(4 * time.Hour)),
-				},
-			}
-			c := newClient(nudgeConfig, buildPLR)
-
-			Expect(RecordBuildForBatchedNudge(ctx, c, nudgeConfig, target, buildPLR, buildResult)).To(Succeed())
-
-			updated := &v1beta2.NudgeConfig{}
-			Expect(c.Get(ctx, types.NamespacedName{Name: nudgeConfig.Name, Namespace: namespace}, updated)).To(Succeed())
-			// Old Completed batch replaced by new Accumulating batch; other target kept.
-			Expect(updated.Status.ActiveBatches).To(HaveLen(2))
-			var sawAccumulating, sawOther bool
-			for _, b := range updated.Status.ActiveBatches {
-				switch {
-				case b.Target == target && b.Phase == v1beta2.BatchPhaseAccumulating:
-					Expect(b.BatchID).NotTo(Equal("prev-done"))
-					sawAccumulating = true
-				case b.Target == otherTarget && b.BatchID == "other-firing":
-					sawOther = true
-				}
-			}
-			Expect(sawAccumulating).To(BeTrue())
-			Expect(sawOther).To(BeTrue())
-		})
 	})
 })

@@ -38,8 +38,8 @@ import (
 
 const (
 	maxBatchNudgePLRRetries = 3
-	// completedBatchTTL is how long a Completed batch is retained after completion for observability.
-	completedBatchTTL = 24 * time.Hour
+	// terminalBatchTTL is how long a terminal batch is retained in activeBatches for observability.
+	terminalBatchTTL = 24 * time.Hour
 )
 
 // RecordBuildForBatchedNudge records a successful source build against the target's open batch
@@ -303,14 +303,24 @@ func ProcessFiringNudgeBatches(ctx context.Context, c client.Client, nudgeConfig
 	})
 }
 
-// FilterExpiredCompletedBatches returns the subset of batches that should be retained —
-// dropping Completed entries whose CompletedAt has exceeded the 24 h TTL.
-// Legacy entries without CompletedAt use CreatedAt as their retention start.
-// Exported for unit testing; production callers use PruneCompletedBatches.
-func FilterExpiredCompletedBatches(batches []v1beta2.ActiveBatch, now time.Time) []v1beta2.ActiveBatch {
+// FilterExpiredTerminalBatches returns the subset of batches that should be retained,
+// dropping terminal entries whose retention period has exceeded the 24 h TTL.
+// Completed batches are retained from completion; legacy Completed batches and Failed
+// batches use CreatedAt as a backstop. Exported for unit testing; production callers use
+// PruneTerminalBatches.
+func FilterExpiredTerminalBatches(batches []v1beta2.ActiveBatch, now time.Time) []v1beta2.ActiveBatch {
 	result := make([]v1beta2.ActiveBatch, 0, len(batches))
 	for _, b := range batches {
-		if b.Phase == v1beta2.BatchPhaseCompleted && now.Sub(completedBatchRetentionStart(b).Time) > completedBatchTTL {
+		if !isTerminalBatch(b.Phase) {
+			result = append(result, b)
+			continue
+		}
+
+		terminalAt := b.CreatedAt.Time
+		if b.Phase == v1beta2.BatchPhaseCompleted && b.CompletedAt != nil {
+			terminalAt = b.CompletedAt.Time
+		}
+		if now.Sub(terminalAt) > terminalBatchTTL {
 			continue
 		}
 		result = append(result, b)
@@ -318,16 +328,13 @@ func FilterExpiredCompletedBatches(batches []v1beta2.ActiveBatch, now time.Time)
 	return result
 }
 
-func completedBatchRetentionStart(batch v1beta2.ActiveBatch) metav1.Time {
-	if batch.CompletedAt != nil {
-		return *batch.CompletedAt
-	}
-	return batch.CreatedAt
+func isTerminalBatch(phase v1beta2.BatchPhase) bool {
+	return phase == v1beta2.BatchPhaseCompleted || phase == v1beta2.BatchPhaseFailed
 }
 
-// PruneCompletedBatches removes Completed batches that have exceeded the retention TTL (24 h).
+// PruneTerminalBatches removes terminal batches that have exceeded the retention TTL (24 h).
 // It is called on every reconcile to prevent NudgeConfig status from growing indefinitely.
-func PruneCompletedBatches(ctx context.Context, c client.Client, nudgeConfig *v1beta2.NudgeConfig) error {
+func PruneTerminalBatches(ctx context.Context, c client.Client, nudgeConfig *v1beta2.NudgeConfig) error {
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		latest := &v1beta2.NudgeConfig{}
 		if err := c.Get(ctx, types.NamespacedName{Name: nudgeConfig.Name, Namespace: nudgeConfig.Namespace}, latest); err != nil {
@@ -335,13 +342,18 @@ func PruneCompletedBatches(ctx context.Context, c client.Client, nudgeConfig *v1
 		}
 		original := latest.DeepCopy()
 		now := time.Now()
-		filtered := FilterExpiredCompletedBatches(latest.Status.ActiveBatches, now)
+		filtered := FilterExpiredTerminalBatches(latest.Status.ActiveBatches, now)
 		if len(filtered) == len(latest.Status.ActiveBatches) {
 			return nil
 		}
 		latest.Status.ActiveBatches = filtered
 		return c.Status().Patch(ctx, latest, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{}))
 	})
+}
+
+// PruneCompletedBatches is retained for callers while terminal-batch pruning is rolled out.
+func PruneCompletedBatches(ctx context.Context, c client.Client, nudgeConfig *v1beta2.NudgeConfig) error {
+	return PruneTerminalBatches(ctx, c, nudgeConfig)
 }
 
 // HasFiringNudgeBatches reports whether any batch is waiting on a nudge PipelineRun.
@@ -409,7 +421,7 @@ func nextWakeForBatch(batch *v1beta2.ActiveBatch, now time.Time) time.Duration {
 // sliding forward still wakes when the hard deadline is reached.
 // Empty Accumulating batches with a timer set are still scheduled so
 // ProcessDueNudgeBatches can mark them Failed when the timer expires.
-// Completed batches are scheduled at their retention expiry for status cleanup.
+// Terminal batches are scheduled at their retention expiry for status cleanup.
 func NextBatchWakeDuration(batches []v1beta2.ActiveBatch) time.Duration {
 	now := time.Now()
 	var next time.Duration
@@ -420,12 +432,15 @@ func NextBatchWakeDuration(batches []v1beta2.ActiveBatch) time.Duration {
 	}
 	for i := range batches {
 		batch := &batches[i]
-		if batch.Phase == v1beta2.BatchPhaseCompleted {
-			retentionStart := completedBatchRetentionStart(*batch)
-			if retentionStart.IsZero() {
+		if isTerminalBatch(batch.Phase) {
+			terminalAt := batch.CreatedAt.Time
+			if batch.Phase == v1beta2.BatchPhaseCompleted && batch.CompletedAt != nil {
+				terminalAt = batch.CompletedAt.Time
+			}
+			if terminalAt.IsZero() {
 				continue
 			}
-			wait := retentionStart.Add(completedBatchTTL).Sub(now)
+			wait := terminalAt.Add(terminalBatchTTL).Sub(now)
 			if wait <= 0 {
 				return 0
 			}
@@ -489,10 +504,10 @@ func findOrCreateAcceptingBatch(batches []v1beta2.ActiveBatch, target string, no
 		}
 	}
 
-	// No open batch found — remove any stale Completed batch for this target before creating a new one.
+	// No open batch found — remove any stale terminal batch for this target before creating a new one.
 	filtered := batches[:0:len(batches)]
 	for _, b := range batches {
-		if b.Target == target && b.Phase == v1beta2.BatchPhaseCompleted {
+		if b.Target == target && isTerminalBatch(b.Phase) {
 			continue
 		}
 		filtered = append(filtered, b)
@@ -846,6 +861,8 @@ func buildBatchedRenovatePayload(
 	if err != nil {
 		return nil, NudgeTarget{}, nil, err
 	}
+	firstEntry := batch.Accumulated[0]
+
 	targetComponent := &applicationapiv1alpha1.Component{}
 	if err := c.Get(ctx, types.NamespacedName{Name: batch.Target, Namespace: nudgeConfig.Namespace}, targetComponent); err != nil {
 		return nil, NudgeTarget{}, nil, fmt.Errorf("loading target component %q: %w", batch.Target, err)
@@ -870,8 +887,8 @@ func buildBatchedRenovatePayload(
 		saName = tektonconsts.DefaultPipelineServiceAccount
 	}
 	firstSource := &applicationapiv1alpha1.Component{}
-	if err := c.Get(ctx, types.NamespacedName{Name: batch.Accumulated[0].From, Namespace: nudgeConfig.Namespace}, firstSource); err != nil {
-		return nil, NudgeTarget{}, nil, fmt.Errorf("loading source component %q: %w", batch.Accumulated[0].From, err)
+	if err := c.Get(ctx, types.NamespacedName{Name: firstEntry.From, Namespace: nudgeConfig.Namespace}, firstSource); err != nil {
+		return nil, NudgeTarget{}, nil, fmt.Errorf("loading source component %q: %w", firstEntry.From, err)
 	}
 	imageRepoHost, imageRepoUser, imageRepoPwd, err := GetImageRegistryCredentials(ctx, c, objectLoader, firstSource, saName)
 	if err != nil {
