@@ -280,6 +280,31 @@ var _ = Describe("Nudge batch client operations", func() {
 			Expect(batch.HardDeadline.Time).To(BeTemporally(">", batch.CreatedAt.Time))
 		})
 
+		It("should reset debounce but preserve hard deadline when a partial batch receives a failure", func() {
+			debounce := metav1.Duration{Duration: 10 * time.Minute}
+			maxWait := metav1.Duration{Duration: 2 * time.Hour}
+			partialPolicy := v1beta2.FailurePolicyProceedWithPartial
+			nudgeConfig.Spec.BatchDefaults = &v1beta2.BatchDefaults{DebounceTimeout: &debounce, MaxWaitTime: &maxWait}
+			nudgeConfig.Spec.TargetConfig[0].BatchPolicy.FailurePolicy = &partialPolicy
+			c := newClient(nudgeConfig, buildPLR)
+
+			Expect(RecordBuildForBatchedNudge(ctx, c, nudgeConfig, target, buildPLR, buildResult)).To(Succeed())
+			beforeFailure := &v1beta2.NudgeConfig{}
+			Expect(c.Get(ctx, types.NamespacedName{Name: nudgeConfig.Name, Namespace: namespace}, beforeFailure)).To(Succeed())
+			firstBatch := beforeFailure.Status.ActiveBatches[0]
+
+			time.Sleep(1100 * time.Millisecond)
+			beforeRecord := time.Now()
+			Expect(RecordFailedBuildForBatchedNudge(ctx, c, nudgeConfig, target, "failed-source", buildPLR, "task failed")).To(Succeed())
+
+			updated := &v1beta2.NudgeConfig{}
+			Expect(c.Get(ctx, types.NamespacedName{Name: nudgeConfig.Name, Namespace: namespace}, updated)).To(Succeed())
+			batch := updated.Status.ActiveBatches[0]
+			Expect(batch.HardDeadline.Time).To(Equal(firstBatch.HardDeadline.Time))
+			Expect(batch.FireAt.Time).To(BeTemporally(">", firstBatch.FireAt.Time))
+			Expect(batch.FireAt.Time).To(BeTemporally("~", beforeRecord.Add(debounce.Duration), 2*time.Second))
+		})
+
 		It("should exclude a failed source and restore it after a successful repair", func() {
 			partialPolicy := v1beta2.FailurePolicyProceedWithPartial
 			nudgeConfig.Spec.TargetConfig[0].BatchPolicy.FailurePolicy = &partialPolicy
