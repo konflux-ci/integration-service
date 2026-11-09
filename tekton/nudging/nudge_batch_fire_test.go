@@ -527,6 +527,52 @@ var _ = Describe("Nudge batch firing integration", func() {
 		Expect(updated.Status.ActiveBatches[0].Phase).To(Equal(v1beta2.BatchPhaseFailed))
 	})
 
+	It("marks an all-failed partial batch as failed without creating a PipelineRun", func() {
+		now := metav1.Now()
+		pastFire := metav1.NewTime(now.Add(-time.Minute))
+		partialPolicy := v1beta2.FailurePolicyProceedWithPartial
+		nudgeConfig := &v1beta2.NudgeConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: v1beta2.NudgeConfigSingletonName, Namespace: namespace},
+			Spec: v1beta2.NudgeConfigSpec{
+				TargetConfig: []v1beta2.TargetConfig{{
+					Target:      targetName,
+					BatchPolicy: &v1beta2.BatchPolicy{FailurePolicy: &partialPolicy},
+				}},
+			},
+			Status: v1beta2.NudgeConfigStatus{ActiveBatches: []v1beta2.ActiveBatch{{
+				Target:       targetName,
+				BatchID:      "all-failed-batch",
+				Phase:        v1beta2.BatchPhaseAccumulating,
+				FireAt:       &pastFire,
+				HardDeadline: metav1.NewTime(now.Add(time.Hour)),
+				Accumulated: []v1beta2.AccumulatedEntry{{
+					From:                    sourceName,
+					ImageDigest:             sampleDigest,
+					BuildPipelineRun:        "failed-build-plr",
+					CapturedAt:              now,
+					BuildServiceAccountName: defaultSAName,
+				}},
+				Failed: []v1beta2.FailedEntry{{
+					From:             sourceName,
+					BuildPipelineRun: "failed-build-plr",
+					Reason:           "build failed",
+					CapturedAt:       now,
+				}},
+			}}},
+		}
+		c := batchFireClient(nudgeConfig)
+
+		err := ProcessDueNudgeBatches(ctx, c, nudgeConfig)
+		Expect(err).NotTo(HaveOccurred())
+
+		updated := &v1beta2.NudgeConfig{}
+		Expect(c.Get(ctx, types.NamespacedName{Name: nudgeConfig.Name, Namespace: namespace}, updated)).To(Succeed())
+		Expect(updated.Status.ActiveBatches[0].Phase).To(Equal(v1beta2.BatchPhaseFailed))
+		Expect(updated.Status.ActiveBatches[0].Message).To(ContainSubstring("no eligible successful builds"))
+		nudgePLR := &tektonv1.PipelineRun{}
+		Expect(c.Get(ctx, types.NamespacedName{Name: BatchedNudgePipelineRunName("all-failed-batch", 0), Namespace: namespace}, nudgePLR)).NotTo(Succeed())
+	})
+
 	It("force-fires an accumulating batch through spec.actions.forceFire", func() {
 		buildPLR := buildPLRWithResults("force-fire-build-plr")
 		now := metav1.Now()

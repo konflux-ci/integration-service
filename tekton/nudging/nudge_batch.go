@@ -1117,8 +1117,16 @@ func eligibleAccumulatedEntries(batch *v1beta2.ActiveBatch) []v1beta2.Accumulate
 		failedSources[failed.From] = struct{}{}
 	}
 	eligible := make([]v1beta2.AccumulatedEntry, 0, len(batch.Accumulated))
+	entryIndex := make(map[string]int, len(batch.Accumulated))
 	for _, accumulated := range batch.Accumulated {
 		if _, failed := failedSources[accumulated.From]; !failed {
+			if index, found := entryIndex[accumulated.From]; found {
+				if !accumulated.CapturedAt.Time.Before(eligible[index].CapturedAt.Time) {
+					eligible[index] = accumulated
+				}
+				continue
+			}
+			entryIndex[accumulated.From] = len(eligible)
 			eligible = append(eligible, accumulated)
 		}
 	}
