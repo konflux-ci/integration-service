@@ -97,6 +97,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 
+	if err := nudging.SyncBatchBlockedCondition(ctx, r.Client, nudgeConfig); err != nil {
+		logger.Error(err, "Failed to sync BatchBlocked condition")
+		return reconcile.Result{}, err
+	}
+
 	if err := nudging.ProcessDueNudgeBatches(ctx, r.Client, nudgeConfig); err != nil {
 		logger.Error(err, "Failed to process due nudge batches")
 		return reconcile.Result{}, err

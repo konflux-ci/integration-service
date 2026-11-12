@@ -586,6 +586,29 @@ var _ = Describe("Nudge Pipeline", func() {
 			Expect(renovateConfig.PackageRules).To(HaveLen(4))
 		})
 
+		It("configures Renovate credentials for every source registry", func() {
+			target.ImageRegistryCredentials = []nudging.ImageRegistryCredential{
+				{Host: "quay.io", Username: "quay-user", Password: "quay-password"},
+				{Host: "registry.example", Username: "example-user", Password: "example-password"},
+			}
+
+			_, err := nudging.CreateBatchedNudgePipelineRun(testCtx, fakeClient, referencePLR, target, entries, batchID, 0)
+			Expect(err).NotTo(HaveOccurred())
+
+			created := &tektonv1.PipelineRun{}
+			Expect(fakeClient.Get(testCtx, types.NamespacedName{Name: nudging.BatchedNudgePipelineRunName(batchID, 0), Namespace: "test-ns"}, created)).To(Succeed())
+			command := created.Spec.PipelineSpec.Tasks[0].TaskSpec.Steps[0].Command[2]
+			Expect(command).To(ContainSubstring("'matchHost':'quay.io'"))
+			Expect(command).To(ContainSubstring("'matchHost':'registry.example'"))
+			Expect(command).To(ContainSubstring("${TOKEN_image_0}"))
+			Expect(command).To(ContainSubstring("${TOKEN_image_1}"))
+
+			secret := &corev1.Secret{}
+			Expect(fakeClient.Get(testCtx, types.NamespacedName{Name: nudging.BatchedNudgePipelineRunName(batchID, 0), Namespace: "test-ns"}, secret)).To(Succeed())
+			Expect(secret.StringData["image_0"]).To(Equal("quay-password"))
+			Expect(secret.StringData["image_1"]).To(Equal("example-password"))
+		})
+
 		It("treats an already-existing PipelineRun as success (idempotent create)", func() {
 			expectedName := nudging.BatchedNudgePipelineRunName(batchID, 0)
 			existing := &tektonv1.PipelineRun{

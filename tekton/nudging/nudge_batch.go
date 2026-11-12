@@ -29,6 +29,7 @@ import (
 	tektonconsts "github.com/konflux-ci/integration-service/tekton/consts"
 	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
@@ -117,12 +118,14 @@ func ProcessForceFireAction(ctx context.Context, c client.Client, nudgeConfig *v
 			batch.Phase = v1beta2.BatchPhaseFailed
 			batch.Message = err.Error()
 			latest.Status.ActiveBatches[batchIdx] = *batch
+			ReconcileBatchBlockedCondition(latest, metav1.Now())
 			if patchErr := c.Status().Patch(ctx, latest, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{})); patchErr != nil {
 				return patchErr
 			}
 			return err
 		}
 		latest.Status.ActiveBatches[batchIdx] = *batch
+		ReconcileBatchBlockedCondition(latest, metav1.Now())
 		return c.Status().Patch(ctx, latest, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{}))
 	})
 }
@@ -497,9 +500,9 @@ func isBatchFiringForTarget(batches []v1beta2.ActiveBatch, target string) bool {
 	return false
 }
 
-// newBatchID returns batchId as <target>_<createdAt-epoch> per ADR-0072.
+// newBatchID returns a collision-resistant batch ID derived from the target and creation timestamp.
 func newBatchID(target string, createdAt metav1.Time) string {
-	return fmt.Sprintf("%s_%d", target, createdAt.Unix())
+	return fmt.Sprintf("%s_%d", target, createdAt.UnixNano())
 }
 
 func upsertAccumulatedEntry(batch *v1beta2.ActiveBatch, entry v1beta2.AccumulatedEntry) {
@@ -618,6 +621,7 @@ func recordBuildPLRForBatchedNudge(
 		scheduleBatchFire(batch, now, debounce)
 
 		latest.Status.ActiveBatches[batchIdx] = *batch
+		ReconcileBatchBlockedCondition(latest, now)
 		return c.Status().Patch(ctx, latest, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{}))
 	})
 }
@@ -664,6 +668,7 @@ func recordSuccessForBatchedNudge(
 		scheduleBatchFire(batch, now, debounce)
 
 		latest.Status.ActiveBatches[batchIdx] = *batch
+		ReconcileBatchBlockedCondition(latest, now)
 		return c.Status().Patch(ctx, latest, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{}))
 	})
 }
@@ -709,6 +714,7 @@ func recordFailureForBatchedNudge(
 		}
 
 		latest.Status.ActiveBatches[batchIdx] = *batch
+		ReconcileBatchBlockedCondition(latest, now)
 		return c.Status().Patch(ctx, latest, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{}))
 	})
 }
@@ -820,8 +826,6 @@ func buildBatchedRenovatePayload(
 	if err != nil {
 		return nil, NudgeTarget{}, nil, err
 	}
-	firstEntry := batch.Accumulated[0]
-
 	targetComponent := &applicationapiv1alpha1.Component{}
 	if err := c.Get(ctx, types.NamespacedName{Name: batch.Target, Namespace: nudgeConfig.Namespace}, targetComponent); err != nil {
 		return nil, NudgeTarget{}, nil, fmt.Errorf("loading target component %q: %w", batch.Target, err)
@@ -845,23 +849,60 @@ func buildBatchedRenovatePayload(
 	if saName == "" {
 		saName = tektonconsts.DefaultPipelineServiceAccount
 	}
-	firstSource := &applicationapiv1alpha1.Component{}
-	if err := c.Get(ctx, types.NamespacedName{Name: firstEntry.From, Namespace: nudgeConfig.Namespace}, firstSource); err != nil {
-		return nil, NudgeTarget{}, nil, fmt.Errorf("loading source component %q: %w", firstEntry.From, err)
-	}
-	imageRepoHost, imageRepoUser, imageRepoPwd, err := GetImageRegistryCredentials(ctx, c, objectLoader, firstSource, saName)
+	registryCredentials, err := imageRegistryCredentialsForBatch(ctx, c, objectLoader, nudgeConfig.Namespace, batch.Accumulated, saName)
 	if err != nil {
 		return nil, NudgeTarget{}, nil, err
 	}
+	firstCredential := registryCredentials[0]
 
-	targets := GetNudgeTargetsGithubApp(ctx, c, objectLoader, []applicationapiv1alpha1.Component{*targetComponent}, imageRepoHost, imageRepoUser, imageRepoPwd)
+	targets := GetNudgeTargetsGithubApp(ctx, c, objectLoader, []applicationapiv1alpha1.Component{*targetComponent}, firstCredential.Host, firstCredential.Username, firstCredential.Password)
 	if len(targets) == 0 {
-		targets = GetNudgeTargetsBasicAuth(ctx, c, objectLoader, []applicationapiv1alpha1.Component{*targetComponent}, imageRepoHost, imageRepoUser, imageRepoPwd)
+		targets = GetNudgeTargetsBasicAuth(ctx, c, objectLoader, []applicationapiv1alpha1.Component{*targetComponent}, firstCredential.Host, firstCredential.Username, firstCredential.Password)
 	}
 	if len(targets) == 0 {
 		return nil, NudgeTarget{}, nil, fmt.Errorf("no credentials resolved for batched nudge target %q", batch.Target)
 	}
+	targets[0].ImageRegistryCredentials = registryCredentials
 	return referencePLR, targets[0], renovateEntries, nil
+}
+
+func imageRegistryCredentialsForBatch(
+	ctx context.Context,
+	c client.Client,
+	objectLoader loader.ObjectLoader,
+	namespace string,
+	accumulated []v1beta2.AccumulatedEntry,
+	fallbackServiceAccount string,
+) ([]ImageRegistryCredential, error) {
+	credentialsByHost := make(map[string]ImageRegistryCredential)
+	credentials := make([]ImageRegistryCredential, 0, len(accumulated))
+	for _, entry := range accumulated {
+		source := &applicationapiv1alpha1.Component{}
+		if err := c.Get(ctx, types.NamespacedName{Name: entry.From, Namespace: namespace}, source); err != nil {
+			return nil, fmt.Errorf("loading source component %q: %w", entry.From, err)
+		}
+		serviceAccount := entry.BuildServiceAccountName
+		if serviceAccount == "" {
+			serviceAccount = fallbackServiceAccount
+		}
+		host, username, password, err := GetImageRegistryCredentials(ctx, c, objectLoader, source, serviceAccount)
+		if err != nil {
+			return nil, fmt.Errorf("loading image registry credentials for source component %q: %w", entry.From, err)
+		}
+		credential := ImageRegistryCredential{Host: host, Username: username, Password: password}
+		if existing, found := credentialsByHost[host]; found {
+			if existing != credential {
+				return nil, fmt.Errorf("conflicting image registry credentials for host %q in batched nudge", host)
+			}
+			continue
+		}
+		credentialsByHost[host] = credential
+		credentials = append(credentials, credential)
+	}
+	if len(credentials) == 0 {
+		return nil, fmt.Errorf("batched nudge has no source image registry credentials")
+	}
+	return credentials, nil
 }
 
 func resolveReferenceBuildPLR(
@@ -887,16 +928,7 @@ func resolveReferenceBuildPLR(
 }
 
 func setNudgeConfigCondition(nc *v1beta2.NudgeConfig, conditionType string, status metav1.ConditionStatus, reason, message string, now metav1.Time) {
-	for i := range nc.Status.Conditions {
-		if nc.Status.Conditions[i].Type == conditionType {
-			nc.Status.Conditions[i].Status = status
-			nc.Status.Conditions[i].Reason = reason
-			nc.Status.Conditions[i].Message = message
-			nc.Status.Conditions[i].LastTransitionTime = now
-			return
-		}
-	}
-	nc.Status.Conditions = append(nc.Status.Conditions, metav1.Condition{
+	meta.SetStatusCondition(&nc.Status.Conditions, metav1.Condition{
 		Type:               conditionType,
 		Status:             status,
 		Reason:             reason,

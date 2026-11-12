@@ -105,6 +105,15 @@ type NudgeTarget struct {
 	ImageRepositoryHost            string
 	ImageRepositoryUsername        string
 	ImageRepositoryPassword        string
+	ImageRegistryCredentials       []ImageRegistryCredential
+}
+
+// ImageRegistryCredential provides Renovate access to a source image registry.
+// Batched nudges can require credentials for more than one source registry.
+type ImageRegistryCredential struct {
+	Host     string
+	Username string
+	Password string
 }
 
 // NudgeBuildResult holds the data extracted from a build PipelineRun that is
@@ -500,18 +509,30 @@ func CreateBatchedNudgePipelineRun(
 
 	configKey := fmt.Sprintf("%s-batch.json", target.ComponentName)
 	tokenKey := "token_0"
-	imageKey := "image_0"
 	secretTokens := map[string]string{
 		tokenKey: target.Token,
-		imageKey: target.ImageRepositoryPassword,
 	}
 	configmaps := map[string]string{configKey: string(config)}
 
-	hostRules := fmt.Sprintf("\"[{'matchHost':'%s','username':'%s','password':'${TOKEN_%s}'}]\"",
-		target.ImageRepositoryHost, target.ImageRepositoryUsername, imageKey)
+	registryCredentials := target.ImageRegistryCredentials
+	if len(registryCredentials) == 0 {
+		registryCredentials = []ImageRegistryCredential{{
+			Host:     target.ImageRepositoryHost,
+			Username: target.ImageRepositoryUsername,
+			Password: target.ImageRepositoryPassword,
+		}}
+	}
+	hostRules := make([]string, 0, len(registryCredentials))
+	for i, credential := range registryCredentials {
+		imageKey := fmt.Sprintf("image_%d", i)
+		secretTokens[imageKey] = credential.Password
+		hostRules = append(hostRules, fmt.Sprintf("{'matchHost':'%s','username':'%s','password':'${TOKEN_%s}'}",
+			credential.Host, credential.Username, imageKey))
+	}
+	hostRulesValue := fmt.Sprintf("\"[%s]\"", strings.Join(hostRules, ","))
 	renovateCmd := fmt.Sprintf(
 		"RENOVATE_X_GITLAB_MERGE_REQUEST_DELAY=5000 RENOVATE_X_GITLAB_AUTO_MERGEABLE_CHECK_ATTEMPS=11 RENOVATE_PR_HOURLY_LIMIT=0 RENOVATE_PR_CONCURRENT_LIMIT=0 RENOVATE_TOKEN=$TOKEN_%s RENOVATE_CONFIG_FILE=/configs/%s RENOVATE_HOST_RULES=%s renovate",
-		tokenKey, configKey, hostRules,
+		tokenKey, configKey, hostRulesValue,
 	)
 
 	operatorNamespace := os.Getenv("INTEGRATION_NS")
