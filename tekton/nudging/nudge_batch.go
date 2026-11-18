@@ -109,11 +109,13 @@ func ProcessForceFireAction(ctx context.Context, c client.Client, nudgeConfig *v
 		if batch == nil {
 			return fmt.Errorf("no force-fireable batch for target %q", action.Target)
 		}
-		if len(batch.Accumulated) == 0 {
-			return fmt.Errorf("active batch for target %q has no accumulated builds", action.Target)
-		}
 		if err := validateForceFireBatch(batch, includePartial); err != nil {
 			return err
+		}
+		if len(eligibleAccumulatedEntries(batch)) == 0 {
+			failEmptyEligibleBatch(batch)
+			latest.Status.ActiveBatches[batchIdx] = *batch
+			return c.Status().Patch(ctx, latest, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{}))
 		}
 		if err := fireBatch(ctx, c, latest, batch); err != nil {
 			batch.Phase = v1beta2.BatchPhaseFailed
@@ -222,9 +224,8 @@ func ProcessDueNudgeBatches(ctx context.Context, c client.Client, nudgeConfig *v
 			if !batchTimerExpired(batch, now) {
 				continue
 			}
-			if len(batch.Accumulated) == 0 {
-				batch.Phase = v1beta2.BatchPhaseFailed
-				batch.Message = "timer expired with no successful builds to nudge"
+			if len(eligibleAccumulatedEntries(batch)) == 0 {
+				failEmptyEligibleBatch(batch)
 				changed = true
 				continue
 			}
@@ -270,6 +271,11 @@ func ProcessFiringNudgeBatches(ctx context.Context, c client.Client, nudgeConfig
 				}
 				// PLR was deleted (e.g. after a controller restart or manual removal). Re-fire as a retry
 				// so the batch is not permanently stuck. CreateBatchedNudgePipelineRun is AlreadyExists-safe.
+				if len(eligibleAccumulatedEntries(batch)) == 0 {
+					failEmptyEligibleBatch(batch)
+					changed = true
+					continue
+				}
 				if batch.RetryCount >= maxBatchNudgePLRRetries {
 					batch.Phase = v1beta2.BatchPhaseFailed
 					batch.Message = fmt.Sprintf("nudge PipelineRun %s missing after %d retries", batch.NudgePipelineRun, maxBatchNudgePLRRetries)
@@ -304,6 +310,11 @@ func ProcessFiringNudgeBatches(ctx context.Context, c client.Client, nudgeConfig
 			if batch.RetryCount >= maxBatchNudgePLRRetries {
 				batch.Phase = v1beta2.BatchPhaseFailed
 				batch.Message = fmt.Sprintf("nudge PipelineRun %s failed after %d retries", batch.NudgePipelineRun, maxBatchNudgePLRRetries)
+				changed = true
+				continue
+			}
+			if len(eligibleAccumulatedEntries(batch)) == 0 {
+				failEmptyEligibleBatch(batch)
 				changed = true
 				continue
 			}
@@ -708,7 +719,7 @@ func maybeFireDueBatchAfterCapture(
 	failurePolicy v1beta2.FailurePolicyType,
 	now time.Time,
 ) {
-	if batch.Phase != v1beta2.BatchPhaseAccumulating || len(batch.Accumulated) == 0 {
+	if batch.Phase != v1beta2.BatchPhaseAccumulating || len(eligibleAccumulatedEntries(batch)) == 0 {
 		return
 	}
 	if !BatchAllowsScheduledFire(batch, failurePolicy) {
@@ -941,6 +952,11 @@ func eligibleAccumulatedEntries(batch *v1beta2.ActiveBatch) []v1beta2.Accumulate
 		}
 	}
 	return eligible
+}
+
+func failEmptyEligibleBatch(batch *v1beta2.ActiveBatch) {
+	batch.Phase = v1beta2.BatchPhaseFailed
+	batch.Message = "no eligible successful builds to nudge"
 }
 
 func referenceBuildPLRForBatch(
