@@ -33,7 +33,7 @@ var _ = Describe("findOrCreateAcceptingBatch", func() {
 			{Target: "other", BatchID: "other-completed", Phase: v1beta2.BatchPhaseCompleted},
 		}
 
-		idx, batch, updated := findOrCreateAcceptingBatch(batches, "target", now, time.Hour)
+		idx, batch, updated := findOrCreateAcceptingBatch(batches, "target", now, time.Hour, nil)
 
 		Expect(idx).To(Equal(1))
 		Expect(batch).To(Equal(&updated[idx]))
