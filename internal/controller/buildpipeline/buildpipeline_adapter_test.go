@@ -5546,6 +5546,9 @@ var _ = Describe("Pipeline Adapter", Ordered, func() {
 			defer func() {
 				_ = k8sClient.Delete(ctx, nudgeConfig)
 			}()
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(nudgeConfig), &v1beta2.NudgeConfig{})).To(Succeed())
+			}, time.Second*5).Should(Succeed())
 
 			adapter = NewAdapter(ctx, pushPLR, hasComp.Name, &[]v1beta2.ComponentGroup{*hasCompGroup}, logger, loader.NewMockLoader(), k8sClient)
 			adapter.context = toolkit.GetMockedContext(ctx, []toolkit.MockData{
