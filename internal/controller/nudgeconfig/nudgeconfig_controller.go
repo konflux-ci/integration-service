@@ -107,8 +107,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return reconcile.Result{}, err
 	}
 
-	if err := nudging.PruneCompletedBatches(ctx, r.Client, nudgeConfig); err != nil {
-		logger.Error(err, "Failed to prune completed nudge batches")
+	if err := nudging.PruneTerminalBatches(ctx, r.Client, nudgeConfig); err != nil {
+		logger.Error(err, "Failed to prune terminal nudge batches")
 		return reconcile.Result{}, err
 	}
 

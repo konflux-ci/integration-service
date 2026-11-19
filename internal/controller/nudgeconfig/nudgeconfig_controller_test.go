@@ -23,6 +23,7 @@ import (
 
 	konfluxv1beta2 "github.com/konflux-ci/integration-service/api/konflux/v1beta2"
 	"github.com/konflux-ci/integration-service/api/v1beta2"
+	tektonconsts "github.com/konflux-ci/integration-service/tekton/consts"
 	nudging "github.com/konflux-ci/integration-service/tekton/nudging"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -324,7 +325,7 @@ var _ = Describe("NudgeConfig reconciler", func() {
 	})
 
 	Context("When a Firing batch's nudge PipelineRun has completed successfully", func() {
-		It("should mark the batch Completed and stop requeueing", func() {
+		It("should mark the batch Completed and requeue at its retention expiry", func() {
 			now := metav1.Now()
 			batchID := "firing-complete-batch"
 			plrName := nudging.BatchedNudgePipelineRunName(batchID, 0)
@@ -358,7 +359,8 @@ var _ = Describe("NudgeConfig reconciler", func() {
 
 			result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(nudgeConfig)})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result.RequeueAfter).To(BeZero())
+			Expect(result.RequeueAfter).To(BeNumerically(">", 23*time.Hour))
+			Expect(result.RequeueAfter).To(BeNumerically("<=", 24*time.Hour))
 
 			updated := &v1beta2.NudgeConfig{}
 			Expect(reconciler.Client.Get(ctx, client.ObjectKeyFromObject(nudgeConfig), updated)).To(Succeed())
@@ -393,6 +395,32 @@ var _ = Describe("NudgeConfig reconciler", func() {
 			updated := &v1beta2.NudgeConfig{}
 			Expect(reconciler.Client.Get(ctx, client.ObjectKeyFromObject(nudgeConfig), updated)).To(Succeed())
 			Expect(updated.Status.ActiveBatches).To(BeEmpty())
+		})
+
+		It("should requeue for cleanup when a completed batch is retained", func() {
+			completedAt := metav1.NewTime(time.Now().Add(-23 * time.Hour))
+			nudgeConfig := &v1beta2.NudgeConfig{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      v1beta2.NudgeConfigSingletonName,
+					Namespace: "default",
+				},
+				Status: v1beta2.NudgeConfigStatus{
+					ActiveBatches: []v1beta2.ActiveBatch{{
+						Target:       "bundle",
+						BatchID:      "recent-done",
+						Phase:        v1beta2.BatchPhaseCompleted,
+						CreatedAt:    metav1.NewTime(time.Now().Add(-48 * time.Hour)),
+						CompletedAt:  &completedAt,
+						HardDeadline: metav1.NewTime(time.Now().Add(-44 * time.Hour)),
+					}},
+				},
+			}
+			reconciler.Client = newClient(nudgeConfig)
+
+			result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(nudgeConfig)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+			Expect(result.RequeueAfter).To(BeNumerically("<", 2*time.Hour))
 		})
 
 		It("should return an error when pruning cannot patch status", func() {
@@ -525,11 +553,11 @@ var _ = Describe("nudgeBatchStatusChanged predicate", func() {
 	It("should ignore unrelated spec updates", func() {
 		oldNC := &v1beta2.NudgeConfig{
 			Spec: v1beta2.NudgeConfigSpec{
-				Nudges: []v1beta2.NudgeRelationship{{From: "a", To: "b"}},
+				Nudges: []v1beta2.NudgeRelationship{{From: konfluxv1beta2.ComponentVersion{Component: "a"}, To: konfluxv1beta2.ComponentVersion{Component: "b"}}},
 			},
 		}
 		newNC := oldNC.DeepCopy()
-		newNC.Spec.Nudges[0].To = "c"
+		newNC.Spec.Nudges[0].To = konfluxv1beta2.ComponentVersion{Component: "c"}
 		Expect(predicate.Update(event.UpdateEvent{ObjectOld: oldNC, ObjectNew: newNC})).To(BeFalse())
 	})
 })
