@@ -29,6 +29,7 @@ import (
 	tektonconsts "github.com/konflux-ci/integration-service/tekton/consts"
 	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
@@ -37,7 +38,8 @@ import (
 )
 
 const (
-	maxBatchNudgePLRRetries = 3
+	maxBatchNudgePLRRetries      = 3
+	maxBatchNudgeCreationRetries = 3
 	// completedBatchTTL is how long a Completed batch is retained after completion for observability.
 	completedBatchTTL = 24 * time.Hour
 )
@@ -121,12 +123,14 @@ func ProcessForceFireAction(ctx context.Context, c client.Client, nudgeConfig *v
 			batch.Phase = v1beta2.BatchPhaseFailed
 			batch.Message = err.Error()
 			latest.Status.ActiveBatches[batchIdx] = *batch
+			ReconcileBatchBlockedCondition(latest, metav1.Now())
 			if patchErr := c.Status().Patch(ctx, latest, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{})); patchErr != nil {
 				return patchErr
 			}
 			return err
 		}
 		latest.Status.ActiveBatches[batchIdx] = *batch
+		ReconcileBatchBlockedCondition(latest, metav1.Now())
 		return c.Status().Patch(ctx, latest, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{}))
 	})
 }
@@ -233,11 +237,22 @@ func ProcessDueNudgeBatches(ctx context.Context, c client.Client, nudgeConfig *v
 				continue
 			}
 			if err := fireBatch(ctx, c, latest, batch); err != nil {
+				if isRetryableBatchDeliveryError(err) && batch.CreationRetryCount < maxBatchNudgeCreationRetries {
+					// fireBatch transitions the batch to Firing before it creates the
+					// PipelineRun. No PipelineRun was recorded on a create error, so keep
+					// this batch due for a later creation attempt.
+					batch.Phase = v1beta2.BatchPhaseAccumulating
+					batch.CreationRetryCount++
+					batch.Message = fmt.Sprintf("retryable nudge PipelineRun creation failure (%d/%d): %s", batch.CreationRetryCount, maxBatchNudgeCreationRetries, err)
+					changed = true
+					continue
+				}
 				batch.Phase = v1beta2.BatchPhaseFailed
 				batch.Message = err.Error()
 				changed = true
 				continue
 			}
+			batch.CreationRetryCount = 0
 			changed = true
 		}
 
@@ -250,6 +265,13 @@ func ProcessDueNudgeBatches(ctx context.Context, c client.Client, nudgeConfig *v
 
 // ProcessFiringNudgeBatches advances batches in Firing phase based on nudge PipelineRun completion.
 func ProcessFiringNudgeBatches(ctx context.Context, c client.Client, nudgeConfig *v1beta2.NudgeConfig) error {
+	return ProcessFiringNudgeBatchesWithReader(ctx, c, c, nudgeConfig)
+}
+
+// ProcessFiringNudgeBatchesWithReader confirms a cache miss through reader before
+// treating a tracked PipelineRun outcome as unknown. A true absence is deliberately
+// not retried: KFLUXSE-597 requires unknown outcomes not to consume a retry.
+func ProcessFiringNudgeBatchesWithReader(ctx context.Context, c client.Client, reader client.Reader, nudgeConfig *v1beta2.NudgeConfig) error {
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		latest := &v1beta2.NudgeConfig{}
 		if err := c.Get(ctx, types.NamespacedName{Name: nudgeConfig.Name, Namespace: nudgeConfig.Namespace}, latest); err != nil {
@@ -264,23 +286,31 @@ func ProcessFiringNudgeBatches(ctx context.Context, c client.Client, nudgeConfig
 				continue
 			}
 			plr := &tektonv1.PipelineRun{}
-			key := types.NamespacedName{Name: batch.NudgePipelineRun, Namespace: nudgeConfig.Namespace}
-			if err := getWithNotFoundRetry(ctx, c, key, plr); err != nil {
+			if err := c.Get(ctx, types.NamespacedName{Name: batch.NudgePipelineRun, Namespace: nudgeConfig.Namespace}, plr); err != nil {
 				if !apierrors.IsNotFound(err) {
 					return fmt.Errorf("loading nudge PipelineRun %q for batch %q: %w", batch.NudgePipelineRun, batch.BatchID, err)
 				}
-				// PLR was deleted (e.g. after a controller restart or manual removal). Re-fire as a retry
-				// so the batch is not permanently stuck. CreateBatchedNudgePipelineRun is AlreadyExists-safe.
-				if batch.RetryCount >= maxBatchNudgePLRRetries {
-					batch.Phase = v1beta2.BatchPhaseFailed
-					batch.Message = fmt.Sprintf("nudge PipelineRun %s missing after %d retries", batch.NudgePipelineRun, maxBatchNudgePLRRetries)
+				if reader != nil {
+					plr = &tektonv1.PipelineRun{}
+					if err := reader.Get(ctx, types.NamespacedName{Name: batch.NudgePipelineRun, Namespace: nudgeConfig.Namespace}, plr); err == nil {
+						// Continue below with the authoritative object.
+					} else if !apierrors.IsNotFound(err) {
+						return fmt.Errorf("confirming nudge PipelineRun %q for batch %q: %w", batch.NudgePipelineRun, batch.BatchID, err)
+					} else {
+						batch.Message = fmt.Sprintf("nudge PipelineRun %s outcome is unknown after authoritative lookup", batch.NudgePipelineRun)
+						changed = true
+						continue
+					}
+				} else {
+					batch.Message = fmt.Sprintf("nudge PipelineRun %s outcome is unknown", batch.NudgePipelineRun)
 					changed = true
 					continue
 				}
-				batch.RetryCount++
-				if retryErr := retryFiringBatch(ctx, c, latest, batch); retryErr != nil {
-					return fmt.Errorf("re-firing batch %q after nudge PipelineRun %q was deleted: %w", batch.BatchID, key.Name, retryErr)
-				}
+			}
+			if err := validateBatchedNudgePipelineRun(plr, batch.BatchID); err != nil {
+				batch.Phase = v1beta2.BatchPhaseFailed
+				batch.Message = fmt.Sprintf("nudge PipelineRun %q does not match batch %q: %s",
+					batch.NudgePipelineRun, batch.BatchID, err)
 				changed = true
 				continue
 			}
@@ -308,9 +338,15 @@ func ProcessFiringNudgeBatches(ctx context.Context, c client.Client, nudgeConfig
 				changed = true
 				continue
 			}
+			previousRetryCount := batch.RetryCount
 			batch.RetryCount++
 			if err := retryFiringBatch(ctx, c, latest, batch); err != nil {
-				return fmt.Errorf("re-firing failed batch %q: %w", batch.BatchID, err)
+				if isRetryableBatchDeliveryError(err) {
+					batch.RetryCount = previousRetryCount
+					return err
+				}
+				batch.Phase = v1beta2.BatchPhaseFailed
+				batch.Message = err.Error()
 			}
 			changed = true
 		}
@@ -320,6 +356,12 @@ func ProcessFiringNudgeBatches(ctx context.Context, c client.Client, nudgeConfig
 		}
 		return c.Status().Patch(ctx, latest, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{}))
 	})
+}
+
+func isRetryableBatchDeliveryError(err error) bool {
+	return apierrors.IsConflict(err) || apierrors.IsTooManyRequests(err) ||
+		apierrors.IsServerTimeout(err) || apierrors.IsTimeout(err) ||
+		apierrors.IsServiceUnavailable(err) || apierrors.IsInternalError(err)
 }
 
 // FilterExpiredTerminalBatches returns the subset of batches that should be retained,
@@ -757,6 +799,7 @@ func recordBuildPLRForBatchedNudge(
 		finishSuccessfulSourceCapture(ctx, c, latest, batch, buildResult.SourceComponentName, targetName, now)
 
 		latest.Status.ActiveBatches[batchIdx] = *batch
+		ReconcileBatchBlockedCondition(latest, now)
 		return c.Status().Patch(ctx, latest, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{}))
 	})
 }
@@ -804,6 +847,7 @@ func recordSuccessForBatchedNudge(
 		finishSuccessfulSourceCapture(ctx, c, latest, batch, sourceComponent, targetName, now)
 
 		latest.Status.ActiveBatches[batchIdx] = *batch
+		ReconcileBatchBlockedCondition(latest, now)
 		return c.Status().Patch(ctx, latest, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{}))
 	})
 }
@@ -851,6 +895,7 @@ func recordFailureForBatchedNudge(
 		}
 
 		latest.Status.ActiveBatches[batchIdx] = *batch
+		ReconcileBatchBlockedCondition(latest, now)
 		return c.Status().Patch(ctx, latest, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{}))
 	})
 }
@@ -876,6 +921,9 @@ func fireBatch(ctx context.Context, c client.Client, nudgeConfig *v1beta2.NudgeC
 		return c.Get(ctx, types.NamespacedName{Name: plannedName, Namespace: nudgeConfig.Namespace}, existingPLR)
 	})
 	if getErr == nil && !existingPLR.IsPending() {
+		if err := validateBatchedNudgePipelineRun(existingPLR, batch.BatchID); err != nil {
+			return fmt.Errorf("refusing to adopt batched nudge PipelineRun %q: %w", plannedName, err)
+		}
 		batch.NudgePipelineRun = plannedName
 		batch.Phase = v1beta2.BatchPhaseFiring
 		batch.Message = fmt.Sprintf("reconciled existing nudge PipelineRun with %d eligible build(s)", len(eligible))
@@ -1080,16 +1128,7 @@ func resolveReferenceBuildPLR(
 }
 
 func setNudgeConfigCondition(nc *v1beta2.NudgeConfig, conditionType string, status metav1.ConditionStatus, reason, message string, now metav1.Time) {
-	for i := range nc.Status.Conditions {
-		if nc.Status.Conditions[i].Type == conditionType {
-			nc.Status.Conditions[i].Status = status
-			nc.Status.Conditions[i].Reason = reason
-			nc.Status.Conditions[i].Message = message
-			nc.Status.Conditions[i].LastTransitionTime = now
-			return
-		}
-	}
-	nc.Status.Conditions = append(nc.Status.Conditions, metav1.Condition{
+	meta.SetStatusCondition(&nc.Status.Conditions, metav1.Condition{
 		Type:               conditionType,
 		Status:             status,
 		Reason:             reason,
