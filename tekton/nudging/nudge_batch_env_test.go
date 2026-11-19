@@ -925,7 +925,42 @@ var _ = Describe("buildResultFromComponentDigest", func() {
 	})
 
 	Context("When pruning completed batches", func() {
-		It("should remove a completed batch older than 24h", func() {
+		const (
+			namespace = "test-ns"
+			target    = "nudge-target"
+			source    = "nudge-source"
+		)
+
+		var (
+			scheme      *runtime.Scheme
+			nudgeConfig *v1beta2.NudgeConfig
+			buildPLR    *tektonv1.PipelineRun
+			buildResult *NudgeBuildResult
+			newClient   func(objects ...client.Object) client.Client
+		)
+
+		BeforeEach(func() {
+			scheme = runtime.NewScheme()
+			Expect(v1beta2.AddToScheme(scheme)).To(Succeed())
+			Expect(konfluxv1beta2.AddToScheme(scheme)).To(Succeed())
+			Expect(tektonv1.AddToScheme(scheme)).To(Succeed())
+
+			nudgeConfig = &v1beta2.NudgeConfig{
+				ObjectMeta: metav1.ObjectMeta{Name: v1beta2.NudgeConfigSingletonName, Namespace: namespace},
+				Spec:       v1beta2.NudgeConfigSpec{TargetConfig: []v1beta2.TargetConfig{{Target: target, BatchPolicy: &v1beta2.BatchPolicy{}}}},
+			}
+			buildPLR = &tektonv1.PipelineRun{ObjectMeta: metav1.ObjectMeta{Name: "nudge-batch-build-plr", Namespace: namespace}}
+			buildResult = &NudgeBuildResult{SourceComponentName: source, Digest: "sha256:abc", BuiltImageRepository: "registry.example/ns/source", BuiltImageTag: "latest"}
+			newClient = func(objects ...client.Object) client.Client {
+				builder := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1beta2.NudgeConfig{})
+				if len(objects) > 0 {
+					builder = builder.WithObjects(objects...)
+				}
+				return builder.Build()
+			}
+		})
+
+		It("should remove a terminal batch older than 24h", func() {
 			old := metav1.NewTime(time.Now().Add(-25 * time.Hour))
 			nudgeConfig.Status.ActiveBatches = []v1beta2.ActiveBatch{
 				{
@@ -939,6 +974,24 @@ var _ = Describe("buildResultFromComponentDigest", func() {
 			c := newClient(nudgeConfig)
 
 			Expect(PruneCompletedBatches(ctx, c, nudgeConfig)).To(Succeed())
+
+			updated := &v1beta2.NudgeConfig{}
+			Expect(c.Get(ctx, types.NamespacedName{Name: nudgeConfig.Name, Namespace: namespace}, updated)).To(Succeed())
+			Expect(updated.Status.ActiveBatches).To(BeEmpty())
+		})
+
+		It("should remove a failed batch older than 24h", func() {
+			old := metav1.NewTime(time.Now().Add(-25 * time.Hour))
+			nudgeConfig.Status.ActiveBatches = []v1beta2.ActiveBatch{{
+				Target:       target,
+				BatchID:      "old-failed",
+				Phase:        v1beta2.BatchPhaseFailed,
+				CreatedAt:    old,
+				HardDeadline: metav1.NewTime(old.Add(4 * time.Hour)),
+			}}
+			c := newClient(nudgeConfig)
+
+			Expect(PruneTerminalBatches(ctx, c, nudgeConfig)).To(Succeed())
 
 			updated := &v1beta2.NudgeConfig{}
 			Expect(c.Get(ctx, types.NamespacedName{Name: nudgeConfig.Name, Namespace: namespace}, updated)).To(Succeed())
@@ -1016,6 +1069,26 @@ var _ = Describe("buildResultFromComponentDigest", func() {
 			}
 			Expect(sawAccumulating).To(BeTrue())
 			Expect(sawOther).To(BeTrue())
+		})
+
+		It("should remove the failed batch for a target when a new build is recorded", func() {
+			old := metav1.NewTime(time.Now().Add(-2 * time.Hour))
+			nudgeConfig.Status.ActiveBatches = []v1beta2.ActiveBatch{{
+				Target:       target,
+				BatchID:      "prev-failed",
+				Phase:        v1beta2.BatchPhaseFailed,
+				CreatedAt:    old,
+				HardDeadline: metav1.NewTime(old.Add(4 * time.Hour)),
+			}}
+			c := newClient(nudgeConfig, buildPLR)
+
+			Expect(RecordBuildForBatchedNudge(ctx, c, nudgeConfig, target, buildPLR, buildResult)).To(Succeed())
+
+			updated := &v1beta2.NudgeConfig{}
+			Expect(c.Get(ctx, types.NamespacedName{Name: nudgeConfig.Name, Namespace: namespace}, updated)).To(Succeed())
+			Expect(updated.Status.ActiveBatches).To(HaveLen(1))
+			Expect(updated.Status.ActiveBatches[0].Phase).To(Equal(v1beta2.BatchPhaseAccumulating))
+			Expect(updated.Status.ActiveBatches[0].BatchID).NotTo(Equal("prev-failed"))
 		})
 	})
 })
