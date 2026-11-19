@@ -386,6 +386,8 @@ var _ = Describe("Nudge batch firing integration", func() {
 		Expect(ProcessFiringNudgeBatches(ctx, c, nudgeConfig)).To(Succeed())
 		Expect(c.Get(ctx, types.NamespacedName{Name: nudgeConfig.Name, Namespace: namespace}, updated)).To(Succeed())
 		Expect(updated.Status.ActiveBatches[0].Phase).To(Equal(v1beta2.BatchPhaseCompleted))
+		Expect(updated.Status.ActiveBatches[0].CompletedAt).NotTo(BeNil())
+		Expect(updated.Status.ActiveBatches[0].CompletedAt.Time).To(Equal(nudgePLR.Status.CompletionTime.Time))
 	})
 
 	It("does not fire a batch that has no accumulated builds when the debounce timer is due", func() {
