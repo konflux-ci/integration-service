@@ -632,10 +632,10 @@ var _ = Describe("Nudge batch client operations", func() {
 				CreatedAt:        now,
 				NudgePipelineRun: "nudge-batch-firing",
 			}}
-			c := newClient(nudgeConfig)
 			nudgeConfig.Spec.Actions = &v1beta2.Actions{
 				ForceFire: &v1beta2.ForceFireAction{Target: target},
 			}
+			c := newClient(nudgeConfig)
 			err := ProcessForceFireAction(ctx, c, nudgeConfig)
 			Expect(errors.Is(err, ErrForceFireIgnored)).To(BeTrue())
 		})
@@ -709,10 +709,10 @@ var _ = Describe("Nudge batch client operations", func() {
 				CreatedAt:    now,
 				HardDeadline: metav1.NewTime(now.Add(time.Hour)),
 			}}
-			c := newClient(nudgeConfig)
 			nudgeConfig.Spec.Actions = &v1beta2.Actions{
 				ForceFire: &v1beta2.ForceFireAction{Target: target},
 			}
+			c := newClient(nudgeConfig)
 			Expect(ProcessForceFireAction(ctx, c, nudgeConfig)).To(Succeed())
 
 			updated := &v1beta2.NudgeConfig{}
@@ -722,10 +722,10 @@ var _ = Describe("Nudge batch client operations", func() {
 		})
 
 		It("should return an error when no batch exists for the target", func() {
-			c := newClient(nudgeConfig)
 			nudgeConfig.Spec.Actions = &v1beta2.Actions{
 				ForceFire: &v1beta2.ForceFireAction{Target: target},
 			}
+			c := newClient(nudgeConfig)
 			Expect(ProcessForceFireAction(ctx, c, nudgeConfig)).To(MatchError(ContainSubstring("no force-fireable batch")))
 		})
 
@@ -747,10 +747,10 @@ var _ = Describe("Nudge batch client operations", func() {
 					},
 				},
 			}
-			c := newClient(nudgeConfig, buildPLR)
 			nudgeConfig.Spec.Actions = &v1beta2.Actions{
 				ForceFire: &v1beta2.ForceFireAction{Target: target, IncludePartial: &includePartial},
 			}
+			c := newClient(nudgeConfig, buildPLR)
 			err := ProcessForceFireAction(ctx, c, nudgeConfig)
 			Expect(err).To(MatchError(ContainSubstring("includePartial=false")))
 			Expect(err).NotTo(MatchError(ContainSubstring("no force-fireable batch")))
@@ -774,10 +774,10 @@ var _ = Describe("Nudge batch client operations", func() {
 					},
 				},
 			}
-			c := newClient(nudgeConfig, buildPLR)
 			nudgeConfig.Spec.Actions = &v1beta2.Actions{
 				ForceFire: &v1beta2.ForceFireAction{Target: target, IncludePartial: &includePartial},
 			}
+			c := newClient(nudgeConfig, buildPLR)
 			err := ProcessForceFireAction(ctx, c, nudgeConfig)
 			Expect(err).To(MatchError(ContainSubstring("includePartial=false")))
 		})
@@ -796,10 +796,10 @@ var _ = Describe("Nudge batch client operations", func() {
 					},
 				},
 			}
-			c := newClient(nudgeConfig, buildPLR)
 			nudgeConfig.Spec.Actions = &v1beta2.Actions{
 				ForceFire: &v1beta2.ForceFireAction{Target: target},
 			}
+			c := newClient(nudgeConfig, buildPLR)
 			err := ProcessForceFireAction(ctx, c, nudgeConfig)
 			Expect(err).NotTo(MatchError(ContainSubstring("no force-fireable batch")))
 		})
@@ -818,10 +818,10 @@ var _ = Describe("Nudge batch client operations", func() {
 					},
 				},
 			}
-			c := newClient(nudgeConfig, buildPLR)
 			nudgeConfig.Spec.Actions = &v1beta2.Actions{
 				ForceFire: &v1beta2.ForceFireAction{Target: target},
 			}
+			c := newClient(nudgeConfig, buildPLR)
 			err := ProcessForceFireAction(ctx, c, nudgeConfig)
 			Expect(err).NotTo(MatchError(ContainSubstring("no force-fireable batch")))
 		})
@@ -1654,8 +1654,7 @@ var _ = Describe("Nudge batch client operations", func() {
 			Expect(updated.Status.ActiveBatches[0].NudgePipelineRun).To(Equal(nudgePLRName))
 		})
 
-		It("should retain a firing batch whose PipelineRun outcome is unknown", func() {
-			// AC4: a missing PipelineRun is an unknown outcome and consumes no retry.
+		It("should fail a firing batch whose PipelineRun is confirmed deleted", func() {
 			now := metav1.Now()
 			nudgeConfig.Status.ActiveBatches = []v1beta2.ActiveBatch{
 				{
@@ -1676,12 +1675,12 @@ var _ = Describe("Nudge batch client operations", func() {
 
 			updated := &v1beta2.NudgeConfig{}
 			Expect(c.Get(ctx, types.NamespacedName{Name: nudgeConfig.Name, Namespace: namespace}, updated)).To(Succeed())
-			Expect(updated.Status.ActiveBatches[0].Phase).To(Equal(v1beta2.BatchPhaseFiring))
+			Expect(updated.Status.ActiveBatches[0].Phase).To(Equal(v1beta2.BatchPhaseFailed))
 			Expect(updated.Status.ActiveBatches[0].RetryCount).To(BeZero())
-			Expect(updated.Status.ActiveBatches[0].Message).To(ContainSubstring("outcome is unknown"))
+			Expect(updated.Status.ActiveBatches[0].Message).To(ContainSubstring("was deleted"))
 		})
 
-		It("should retain a missing PipelineRun at the delivery retry cap", func() {
+		It("should fail a confirmed-deleted PipelineRun at the delivery retry cap", func() {
 			now := metav1.Now()
 			nudgeConfig.Status.ActiveBatches = []v1beta2.ActiveBatch{
 				{
@@ -1703,9 +1702,9 @@ var _ = Describe("Nudge batch client operations", func() {
 
 			updated := &v1beta2.NudgeConfig{}
 			Expect(c.Get(ctx, types.NamespacedName{Name: nudgeConfig.Name, Namespace: namespace}, updated)).To(Succeed())
-			Expect(updated.Status.ActiveBatches[0].Phase).To(Equal(v1beta2.BatchPhaseFiring))
+			Expect(updated.Status.ActiveBatches[0].Phase).To(Equal(v1beta2.BatchPhaseFailed))
 			Expect(updated.Status.ActiveBatches[0].RetryCount).To(Equal(int32(3)))
-			Expect(updated.Status.ActiveBatches[0].Message).To(ContainSubstring("outcome is unknown"))
+			Expect(updated.Status.ActiveBatches[0].Message).To(ContainSubstring("was deleted"))
 		})
 
 		It("should return an error when loading the nudge PipelineRun fails transiently", func() {

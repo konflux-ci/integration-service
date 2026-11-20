@@ -159,7 +159,7 @@ var _ = Describe("referenceBuildPLRForBatch and buildBatchedRenovatePayload", fu
 		}
 	})
 
-	It("marks a batch failed when force-fire cannot resolve the target component", func() {
+	It("marks the batch failed and rejects force-fire when it cannot resolve the target component", func() {
 		now := metav1.Now()
 		nudgeConfig := &v1beta2.NudgeConfig{
 			ObjectMeta: metav1.ObjectMeta{Name: v1beta2.NudgeConfigSingletonName, Namespace: namespace},
@@ -193,10 +193,12 @@ var _ = Describe("referenceBuildPLRForBatch and buildBatchedRenovatePayload", fu
 		updated := &v1beta2.NudgeConfig{}
 		Expect(c.Get(ctx, types.NamespacedName{Name: nudgeConfig.Name, Namespace: namespace}, updated)).To(Succeed())
 		Expect(updated.Status.ActiveBatches[0].Phase).To(Equal(v1beta2.BatchPhaseFailed))
-		Expect(updated.Status.ActiveBatches[0].Message).NotTo(BeEmpty())
+		Expect(updated.Status.ForceFireReceipt).NotTo(BeNil())
+		Expect(updated.Status.ForceFireReceipt.Disposition).To(Equal(string(ForceFireRejected)))
+		Expect(updated.Spec.Actions).NotTo(BeNil())
 	})
 
-	It("returns status patch errors when marking a force-fired batch as failed", func() {
+	It("returns a status persistence error while rejecting a permanent force-fire delivery failure", func() {
 		now := metav1.Now()
 		nudgeConfig := &v1beta2.NudgeConfig{
 			ObjectMeta: metav1.ObjectMeta{Name: v1beta2.NudgeConfigSingletonName, Namespace: namespace},
