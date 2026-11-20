@@ -591,6 +591,19 @@ type NudgeConfigStatus struct {
 	// controller when it reconciles a build PipelineRun in the namespace.
 	// +optional
 	MissingReferences *MissingReferences `json:"missingReferences,omitempty"`
+
+	// ForceFireReceipt binds an in-flight forceFire action to its selected batch.
+	// It is controller-owned status rather than a GitOps-owned annotation.
+	// +optional
+	ForceFireReceipt *ForceFireReceipt `json:"forceFireReceipt,omitempty"`
+}
+
+// ForceFireReceipt records the durable selection and terminal outcome of a forceFire action.
+type ForceFireReceipt struct {
+	Request     string `json:"request"`
+	BatchID     string `json:"batchID,omitempty"`
+	Disposition string `json:"disposition,omitempty"`
+	Message     string `json:"message,omitempty"`
 }
 
 // MissingReferences holds the deduplicated missing 'from' and 'to' component
