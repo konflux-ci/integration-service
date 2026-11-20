@@ -607,6 +607,19 @@ type MissingReferences struct {
 	// +kubebuilder:validation:MaxItems=4096
 	// +optional
 	To []string `json:"to,omitempty"`
+
+	// ForceFireReceipt binds an in-flight forceFire action to its selected batch.
+	// It is controller-owned status rather than a GitOps-owned annotation.
+	// +optional
+	ForceFireReceipt *ForceFireReceipt `json:"forceFireReceipt,omitempty"`
+}
+
+// ForceFireReceipt records the durable selection and terminal outcome of a forceFire action.
+type ForceFireReceipt struct {
+	Request     string `json:"request"`
+	BatchID     string `json:"batchID,omitempty"`
+	Disposition string `json:"disposition,omitempty"`
+	Message     string `json:"message,omitempty"`
 }
 
 // +kubebuilder:object:root=true
