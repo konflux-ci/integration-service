@@ -139,10 +139,20 @@ spec:
                     from:
                       description: From is the source component name that triggers
                         the nudge when its build succeeds.
-                      maxLength: 63
-                      minLength: 1
-                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-                      type: string
+                      properties:
+                        component:
+                          description: Component is the name of the Component
+                          maxLength: 63
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
+                        version:
+                          description: Version is the version of the Component
+                          maxLength: 253
+                          type: string
+                      required:
+                      - component
+                      type: object
                     gatingGroup:
                       description: GatingGroup is reserved for Phase 2 group-based
                         gating and is not enforced in Phase 1.
@@ -160,10 +170,20 @@ spec:
                     to:
                       description: To is the target component name that receives the
                         nudge.
-                      maxLength: 63
-                      minLength: 1
-                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-                      type: string
+                      properties:
+                        component:
+                          description: Component is the name of the Component
+                          maxLength: 63
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
+                        version:
+                          description: Version is the version of the Component
+                          maxLength: 253
+                          type: string
+                      required:
+                      - component
+                      type: object
                   required:
                   - from
                   - to
@@ -240,10 +260,9 @@ spec:
             type: object
             x-kubernetes-validations:
             - message: 'self-nudge not allowed: from and to must be different'
-              rule: '!has(self.nudges) || self.nudges.all(n, n.from != n.to)'
-            - message: duplicate target not allowed in targetConfig
-              rule: '!has(self.targetConfig) || self.targetConfig.all(i, self.targetConfig.exists_one(j,
-                i.target == j.target))'
+              rule: '!has(self.nudges) || self.nudges.all(n, !(n.from.component ==
+                n.to.component && (!has(n.from.version) || !has(n.to.version) || n.from.version.size()
+                == 0 || n.to.version.size() == 0 || n.from.version == n.to.version)))'
           status:
             description: NudgeConfigStatus defines the observed state of NudgeConfig.
             properties:
@@ -268,11 +287,37 @@ spec:
                               PipelineRun that produced this entry.
                             minLength: 1
                             type: string
+                          buildPipelineRunUID:
+                            description: |-
+                              BuildPipelineRunUID is the Kubernetes UID of the build PipelineRun at capture time.
+                              Used for deterministic batched nudge PipelineRun naming when the build PLR is gone.
+                            type: string
+                          buildServiceAccountName:
+                            description: BuildServiceAccountName is the TaskRun service
+                              account from the build PipelineRun at capture time.
+                            type: string
+                          builtImageRepository:
+                            description: |-
+                              BuiltImageRepository is the OCI repository (without tag) from the build at capture time.
+                              Persisted so the batch can fire after the build PipelineRun is pruned.
+                            type: string
+                          builtImageTag:
+                            description: BuiltImageTag is the image tag from the build
+                              at capture time.
+                            type: string
                           capturedAt:
                             description: CapturedAt is the timestamp when this entry
                               was added to the batch.
                             format: date-time
                             type: string
+                          distributionRepositories:
+                            description: |-
+                              DistributionRepositories are the release repositories (for example registry.redhat.io/...)
+                              that ReleasePlanAdmissions map to the source component at capture time.
+                              Persisted so the batch can fire with the same Renovate match strings as an immediate nudge.
+                            items:
+                              type: string
+                            type: array
                           from:
                             description: From is the source component name whose build
                               was captured.
@@ -280,10 +325,18 @@ spec:
                             minLength: 1
                             pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                             type: string
+                          gitRepoAtShaLink:
+                            description: GitRepoAtShaLink is the source git commit
+                              link from the build at capture time.
+                            type: string
                           imageDigest:
                             description: ImageDigest is the OCI image digest produced
                               by the build pipeline run.
                             minLength: 1
+                            type: string
+                          nudgeFileMatches:
+                            description: NudgeFileMatches is the Renovate file-match
+                              pattern from the build at capture time.
                             type: string
                         required:
                         - buildPipelineRun
