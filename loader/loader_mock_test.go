@@ -35,6 +35,8 @@ import (
 	resolutionv1beta1 "github.com/tektoncd/pipeline/pkg/apis/resolution/v1beta1"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	clientsetscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 var _ = Describe("Release Adapter", Ordered, func() {
@@ -865,6 +867,36 @@ var _ = Describe("Release Adapter", Ordered, func() {
 			resource, err := loader.GetAllRepositoriesInNamespace(mockContext, nil, "")
 			Expect(resource).To(Equal(&repositories))
 			Expect(err).ToNot(HaveOccurred())
+		})
+	})
+
+	Context("When calling GetReleasePlanAdmissions", func() {
+		It("returns resource and error from the context", func() {
+			releasePlanAdmissions := []releasev1alpha1.ReleasePlanAdmission{
+				{ObjectMeta: metav1.ObjectMeta{Name: "rpa"}},
+			}
+			mockContext := toolkit.GetMockedContext(ctx, []toolkit.MockData{
+				{
+					ContextKey: ReleasePlanAdmissionsContextKey,
+					Resource:   releasePlanAdmissions,
+				},
+			})
+			resource, err := loader.GetReleasePlanAdmissions(mockContext, nil)
+			Expect(resource).To(Equal(&releasePlanAdmissions))
+			Expect(err).ToNot(HaveOccurred())
+		})
+
+		It("falls back to the wrapped loader without a context override", func() {
+			// k8sClient is the manager's cache-backed client, and the manager is
+			// started asynchronously in BeforeSuite, so reads can fail with
+			// cache.ErrCacheNotStarted depending on spec order. Use a direct
+			// (uncached) client for a deterministic fallback test.
+			directClient, err := client.New(cfg, client.Options{Scheme: clientsetscheme.Scheme})
+			Expect(err).ToNot(HaveOccurred())
+
+			resource, err := loader.GetReleasePlanAdmissions(ctx, directClient)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(resource).ToNot(BeNil())
 		})
 	})
 

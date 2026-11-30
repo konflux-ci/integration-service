@@ -46,6 +46,7 @@ import (
 	pacv1alpha1 "github.com/openshift-pipelines/pipelines-as-code/pkg/apis/pipelinesascode/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 var _ = Describe("Loader", Ordered, func() {
@@ -741,6 +742,12 @@ var _ = Describe("Loader", Ordered, func() {
 			}
 			g.Expect(names).To(ContainElement("loader-test-rpa"))
 		}, time.Second*5).Should(Succeed())
+	})
+
+	It("returns an error when ReleasePlanAdmissions cannot be listed", func() {
+		brokenClient := fake.NewClientBuilder().WithScheme(runtime.NewScheme()).Build()
+		_, err := loader.GetReleasePlanAdmissions(ctx, brokenClient)
+		Expect(err).To(HaveOccurred())
 	})
 
 	It("ensures the Application Components can be found ", func() {

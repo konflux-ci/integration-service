@@ -5108,6 +5108,37 @@ var _ = Describe("Pipeline Adapter", Ordered, func() {
 						regexp.QuoteMeta(distributionRepository) + `(:.*)?@(?<currentDigest>sha256:[a-f0-9]+)`))
 				}, time.Second*5).Should(Succeed())
 			})
+
+			It("requeues when the ReleasePlanAdmission lookup fails", func() {
+				pushPLR := makePushPLR()
+
+				originalImage := hasComp.Spec.ContainerImage
+				hasComp.Spec.ContainerImage = SampleImageWithoutDigest + ":latest"
+				Expect(k8sClient.Update(ctx, hasComp)).To(Succeed())
+				DeferCleanup(func() {
+					hasComp.Spec.ContainerImage = originalImage
+					_ = k8sClient.Update(ctx, hasComp)
+				})
+
+				nudgeConfig := nudgeConfigForTarget(nil)
+				waitForCachedNudgeInputs()
+
+				adapter = NewAdapter(ctx, pushPLR, hasComp.Name, &[]v1beta2.ComponentGroup{*hasCompGroup}, logger, loader.NewMockLoader(), k8sClient)
+				adapter.context = toolkit.GetMockedContext(ctx, []toolkit.MockData{
+					{
+						ContextKey: loader.NudgeConfigContextKey,
+						Resource:   nudgeConfig,
+					},
+					{
+						ContextKey: loader.ReleasePlanAdmissionsContextKey,
+						Err:        fmt.Errorf("transient API error"),
+					},
+				})
+
+				result, err := adapter.EnsureNudgePipelineRunsExist()
+				Expect(err).To(HaveOccurred())
+				Expect(result.RequeueRequest).To(BeTrue())
+			})
 		})
 
 		Context("when checking NudgeConfig for stale Component references", func() {

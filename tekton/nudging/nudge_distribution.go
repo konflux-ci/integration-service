@@ -31,8 +31,8 @@ import (
 // registry.redhat.io (production) or registry.stage.redhat.io (staging) under a different name.
 // The mapping mirrors build-service so both nudging implementations produce the same config.
 var (
-	prodDistributionRepositoryRegex  = regexp.MustCompile(`^quay.io/redhat-prod/(.*)----(.*)$`)
-	stageDistributionRepositoryRegex = regexp.MustCompile(`^quay.io/redhat-pending/(.*)----(.*)$`)
+	prodDistributionRepositoryRegex  = regexp.MustCompile(`^quay\.io/redhat-prod/(.*)----(.*)$`)
+	stageDistributionRepositoryRegex = regexp.MustCompile(`^quay\.io/redhat-pending/(.*)----(.*)$`)
 )
 
 // releasePlanAdmissionMapping is the subset of ReleasePlanAdmission spec.data used for nudging:
