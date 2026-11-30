@@ -88,6 +88,7 @@ const (
 	ServiceAccountContextKey
 	RepositoriesContextKey
 	ImageRepositoriesContextKey
+	ReleasePlanAdmissionsContextKey
 )
 
 func (l *mockLoader) objectLoader() {}
@@ -622,4 +623,13 @@ func (l *mockLoader) GetImageRepositoriesForComponent(ctx context.Context, c cli
 	}
 	imageRepositories, err := toolkit.GetMockedResourceAndErrorFromContext(ctx, ImageRepositoriesContextKey, []imagerepositoryv1alpha1.ImageRepository{})
 	return &imageRepositories, err
+}
+
+// GetReleasePlanAdmissions returns the resource and error passed as values of the context.
+func (l *mockLoader) GetReleasePlanAdmissions(ctx context.Context, c client.Client) (*[]releasev1alpha1.ReleasePlanAdmission, error) {
+	if ctx.Value(ReleasePlanAdmissionsContextKey) == nil {
+		return l.loader.GetReleasePlanAdmissions(ctx, c)
+	}
+	releasePlanAdmissions, err := toolkit.GetMockedResourceAndErrorFromContext(ctx, ReleasePlanAdmissionsContextKey, []releasev1alpha1.ReleasePlanAdmission{})
+	return &releasePlanAdmissions, err
 }

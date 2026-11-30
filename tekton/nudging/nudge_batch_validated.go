@@ -98,12 +98,13 @@ func nudgeBuildResultFromAccumulatedEntry(entry v1beta2.AccumulatedEntry) *Nudge
 		fileMatches = tektonconsts.DefaultNudgeFiles
 	}
 	return &NudgeBuildResult{
-		BuiltImageRepository: entry.BuiltImageRepository,
-		BuiltImageTag:        entry.BuiltImageTag,
-		Digest:               entry.ImageDigest,
-		FileMatches:          fileMatches,
-		SourceComponentName:  entry.From,
-		GitRepoAtShaLink:     entry.GitRepoAtShaLink,
+		BuiltImageRepository:     entry.BuiltImageRepository,
+		BuiltImageTag:            entry.BuiltImageTag,
+		Digest:                   entry.ImageDigest,
+		FileMatches:              fileMatches,
+		SourceComponentName:      entry.From,
+		GitRepoAtShaLink:         entry.GitRepoAtShaLink,
+		DistributionRepositories: entry.DistributionRepositories,
 	}
 }
 

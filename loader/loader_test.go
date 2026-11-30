@@ -34,6 +34,7 @@ import (
 
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/selection"
 	types "k8s.io/apimachinery/pkg/types"
 
@@ -712,6 +713,34 @@ var _ = Describe("Loader", Ordered, func() {
 		for _, release := range *releases {
 			Expect(k8sClient.Delete(ctx, &release)).Should(Succeed())
 		}
+	})
+
+	It("ensures all ReleasePlanAdmissions can be found across namespaces", func() {
+		releasePlanAdmission := &releasev1alpha1.ReleasePlanAdmission{
+			ObjectMeta: metav1.ObjectMeta{Name: "loader-test-rpa", Namespace: "default"},
+			Spec: releasev1alpha1.ReleasePlanAdmissionSpec{
+				Applications: []string{"loader-test-application"},
+				Origin:       "default",
+				Policy:       "loader-test-policy",
+				Data:         &runtime.RawExtension{Raw: []byte(`{"mapping":{"components":[]}}`)},
+			},
+		}
+		Expect(k8sClient.Create(ctx, releasePlanAdmission)).To(Succeed())
+		DeferCleanup(func() {
+			err := k8sClient.Delete(ctx, releasePlanAdmission)
+			Expect(err == nil || k8serrors.IsNotFound(err)).To(BeTrue())
+		})
+
+		Eventually(func(g Gomega) {
+			releasePlanAdmissions, err := loader.GetReleasePlanAdmissions(ctx, k8sClient)
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(releasePlanAdmissions).NotTo(BeNil())
+			names := make([]string, 0, len(*releasePlanAdmissions))
+			for i := range *releasePlanAdmissions {
+				names = append(names, (*releasePlanAdmissions)[i].Name)
+			}
+			g.Expect(names).To(ContainElement("loader-test-rpa"))
+		}, time.Second*5).Should(Succeed())
 	})
 
 	It("ensures the Application Components can be found ", func() {

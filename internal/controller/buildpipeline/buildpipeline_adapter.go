@@ -271,6 +271,17 @@ func (a *Adapter) EnsureNudgePipelineRunsExist() (controller.OperationResult, er
 		return controller.ContinueProcessing()
 	}
 
+	// Release repositories come from ReleasePlanAdmissions that originate from this namespace but
+	// live in the release-service namespace. A failure here must not be swallowed: once the build
+	// PipelineRun is annotated, the nudge is never retried, so a released pullspec would be skipped.
+	distributionRepositories, err := nudging.GetDistributionRepositories(a.context, a.client, a.loader, a.pipelineRun.Namespace, component.Name)
+	if err != nil {
+		a.logger.Error(err, "Failed to resolve release distribution repositories for nudging")
+		return controller.RequeueWithError(err)
+	}
+	buildResult.DistributionRepositories = distributionRepositories
+	a.logger.Info("Resolved release distribution repositories for nudging", "component.Name", component.Name, "repositories", distributionRepositories)
+
 	// Add the nudge finalizer BEFORE any batched status capture or immediate nudge PLR
 	// creation so the Tekton pruner cannot delete the build PLR while nudging is in
 	// progress. It is removed only once the nudge-processed annotation has been durably

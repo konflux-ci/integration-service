@@ -306,6 +306,14 @@ spec:
                               was added to the batch.
                             format: date-time
                             type: string
+                          distributionRepositories:
+                            description: |-
+                              DistributionRepositories are the release repositories (for example registry.redhat.io/...)
+                              that ReleasePlanAdmissions map to the source component at capture time.
+                              Persisted so the batch can fire with the same Renovate match strings as an immediate nudge.
+                            items:
+                              type: string
+                            type: array
                           from:
                             description: From is the source component name whose build
                               was captured.
