@@ -93,6 +93,8 @@ var _ = Describe("Validated batched nudge recording", func() {
 			BuiltImageTag:        "v3",
 			NudgeFileMatches:     "Containerfile",
 			GitRepoAtShaLink:     "https://github.com/org/repo/commit/abc",
+
+			DistributionRepositories: []string{"registry.redhat.io/rhel10/example"},
 		}
 		c := newClient(nudgeConfig, sourceComponent)
 
@@ -102,6 +104,7 @@ var _ = Describe("Validated batched nudge recording", func() {
 		Expect(result.BuiltImageTag).To(Equal("v3"))
 		Expect(result.FileMatches).To(Equal("Containerfile"))
 		Expect(result.GitRepoAtShaLink).To(Equal("https://github.com/org/repo/commit/abc"))
+		Expect(result.DistributionRepositories).To(Equal([]string{"registry.redhat.io/rhel10/example"}))
 	})
 
 	It("defaults file matches when accumulation metadata omits them", func() {

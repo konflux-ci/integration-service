@@ -441,6 +441,12 @@ type AccumulatedEntry struct {
 	// +optional
 	GitRepoAtShaLink string `json:"gitRepoAtShaLink,omitempty"`
 
+	// DistributionRepositories are the release repositories (for example registry.redhat.io/...)
+	// that ReleasePlanAdmissions map to the source component at capture time.
+	// Persisted so the batch can fire with the same Renovate match strings as an immediate nudge.
+	// +optional
+	DistributionRepositories []string `json:"distributionRepositories,omitempty"`
+
 	// BuildPipelineRunUID is the Kubernetes UID of the build PipelineRun at capture time.
 	// Used for deterministic batched nudge PipelineRun naming when the build PLR is gone.
 	// +optional

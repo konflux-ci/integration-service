@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"strconv"
 	"time"
 
@@ -50,6 +51,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/strings/slices"
 
@@ -61,6 +63,7 @@ import (
 	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
 	tektonconsts "github.com/konflux-ci/integration-service/tekton/consts"
 	toolkit "github.com/konflux-ci/operator-toolkit/loader"
+	releasev1alpha1 "github.com/konflux-ci/release-service/api/v1alpha1"
 	pacv1alpha1 "github.com/openshift-pipelines/pipelines-as-code/pkg/apis/pipelinesascode/v1alpha1"
 	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	"github.com/tonglil/buflogr"
@@ -5029,6 +5032,80 @@ var _ = Describe("Pipeline Adapter", Ordered, func() {
 					nudgeSecret := &corev1.Secret{}
 					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(nudgePLR), nudgeSecret)).To(Succeed())
 					expectNudgeOwnerRef(nudgeSecret, nudgePLR)
+				}, time.Second*5).Should(Succeed())
+			})
+
+			It("adds ReleasePlanAdmission distribution repositories to the Renovate config", func() {
+				pushPLR := makePushPLR()
+
+				originalImage := hasComp.Spec.ContainerImage
+				hasComp.Spec.ContainerImage = SampleImageWithoutDigest + ":latest"
+				Expect(k8sClient.Update(ctx, hasComp)).To(Succeed())
+				DeferCleanup(func() {
+					hasComp.Spec.ContainerImage = originalImage
+					_ = k8sClient.Update(ctx, hasComp)
+				})
+
+				nudgeConfig := nudgeConfigForTarget(nil)
+
+				distributionRepository := "registry.redhat.io/rhel10/bootc-rhel10-operator"
+				mappingData, err := json.Marshal(map[string]interface{}{
+					"mapping": map[string]interface{}{
+						"components": []map[string]interface{}{
+							{
+								"name":         hasComp.Name,
+								"repositories": []map[string]string{{"url": distributionRepository}},
+							},
+						},
+					},
+				})
+				Expect(err).NotTo(HaveOccurred())
+
+				releasePlanAdmission := releasev1alpha1.ReleasePlanAdmission{
+					ObjectMeta: metav1.ObjectMeta{Name: "nudge-distribution-rpa", Namespace: "default"},
+					Spec: releasev1alpha1.ReleasePlanAdmissionSpec{
+						Origin: "default",
+						Data:   &runtime.RawExtension{Raw: mappingData},
+					},
+				}
+
+				waitForCachedNudgeInputs()
+
+				adapter = NewAdapter(ctx, pushPLR, hasComp.Name, &[]v1beta2.ComponentGroup{*hasCompGroup}, logger, loader.NewMockLoader(), k8sClient)
+				adapter.context = toolkit.GetMockedContext(ctx, []toolkit.MockData{
+					{
+						ContextKey: loader.NudgeConfigContextKey,
+						Resource:   nudgeConfig,
+					},
+					{
+						ContextKey: loader.ReleasePlanAdmissionsContextKey,
+						Resource:   []releasev1alpha1.ReleasePlanAdmission{releasePlanAdmission},
+					},
+				})
+
+				result, err := adapter.EnsureNudgePipelineRunsExist()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result.CancelRequest).To(BeFalse())
+
+				Eventually(func(g Gomega) {
+					nudgePLRList := &tektonv1.PipelineRunList{}
+					g.Expect(k8sClient.List(ctx, nudgePLRList, client.InNamespace("default"),
+						client.MatchingLabels{tektonconsts.NudgeTypeLabel: tektonconsts.NudgePipelineRunTypeValue})).To(Succeed())
+					g.Expect(nudgePLRList.Items).To(HaveLen(1))
+
+					nudgeConfigMap := &corev1.ConfigMap{}
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(&nudgePLRList.Items[0]), nudgeConfigMap)).To(Succeed())
+					g.Expect(nudgeConfigMap.Data).To(HaveLen(1))
+
+					var renovateConfig nudging.RenovateConfig
+					for _, configData := range nudgeConfigMap.Data {
+						g.Expect(json.Unmarshal([]byte(configData), &renovateConfig)).To(Succeed())
+					}
+
+					g.Expect(renovateConfig.RegistryAliases).To(HaveKey(distributionRepository))
+					g.Expect(renovateConfig.CustomManagers).To(HaveLen(1))
+					g.Expect(renovateConfig.CustomManagers[0].MatchStrings).To(ContainElement(
+						regexp.QuoteMeta(distributionRepository) + `(:.*)?@(?<currentDigest>sha256:[a-f0-9]+)`))
 				}, time.Second*5).Should(Succeed())
 			})
 		})

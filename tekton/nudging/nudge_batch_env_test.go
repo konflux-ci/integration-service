@@ -78,10 +78,11 @@ var _ = Describe("Nudge batch client operations", func() {
 			},
 		}
 		buildResult = &NudgeBuildResult{
-			SourceComponentName:  source,
-			Digest:               "sha256:abc",
-			BuiltImageRepository: "registry.example/ns/source",
-			BuiltImageTag:        "latest",
+			SourceComponentName:      source,
+			Digest:                   "sha256:abc",
+			BuiltImageRepository:     "registry.example/ns/source",
+			BuiltImageTag:            "latest",
+			DistributionRepositories: []string{"registry.redhat.io/rhel10/example"},
 		}
 	})
 
@@ -116,6 +117,7 @@ var _ = Describe("Nudge batch client operations", func() {
 			entry := batch.Accumulated[0]
 			Expect(entry.BuildPipelineRun).To(Equal(buildPLR.Name))
 			Expect(entry.BuiltImageRepository).To(Equal(buildResult.BuiltImageRepository))
+			Expect(entry.DistributionRepositories).To(Equal(buildResult.DistributionRepositories))
 			Expect(entry.BuildPipelineRunUID).To(Equal(string(buildPLR.UID)))
 			Expect(entry.BuildServiceAccountName).To(Equal(buildPLR.Spec.TaskRunTemplate.ServiceAccountName))
 		})

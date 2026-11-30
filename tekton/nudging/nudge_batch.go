@@ -618,16 +618,17 @@ func failedComponentNames(batch *v1beta2.ActiveBatch) []string {
 
 func accumulatedEntryFromBuild(buildPLR *tektonv1.PipelineRun, buildResult *NudgeBuildResult, capturedAt metav1.Time) v1beta2.AccumulatedEntry {
 	return v1beta2.AccumulatedEntry{
-		From:                    buildResult.SourceComponentName,
-		ImageDigest:             buildResult.Digest,
-		BuildPipelineRun:        buildPLR.Name,
-		BuiltImageRepository:    buildResult.BuiltImageRepository,
-		BuiltImageTag:           buildResult.BuiltImageTag,
-		NudgeFileMatches:        buildResult.FileMatches,
-		GitRepoAtShaLink:        buildResult.GitRepoAtShaLink,
-		BuildPipelineRunUID:     string(buildPLR.UID),
-		BuildServiceAccountName: buildPLR.Spec.TaskRunTemplate.ServiceAccountName,
-		CapturedAt:              capturedAt,
+		From:                     buildResult.SourceComponentName,
+		ImageDigest:              buildResult.Digest,
+		BuildPipelineRun:         buildPLR.Name,
+		BuiltImageRepository:     buildResult.BuiltImageRepository,
+		BuiltImageTag:            buildResult.BuiltImageTag,
+		NudgeFileMatches:         buildResult.FileMatches,
+		GitRepoAtShaLink:         buildResult.GitRepoAtShaLink,
+		DistributionRepositories: buildResult.DistributionRepositories,
+		BuildPipelineRunUID:      string(buildPLR.UID),
+		BuildServiceAccountName:  buildPLR.Spec.TaskRunTemplate.ServiceAccountName,
+		CapturedAt:               capturedAt,
 	}
 }
 
