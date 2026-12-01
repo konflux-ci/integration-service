@@ -35,7 +35,8 @@ spec:
     - name: catalog-revision
       description: >-
         tekton-integration-catalog commit that owns the cluster provisioning contract.
-        Used for both the provision task and the StepActions it resolves, so they cannot drift apart.
+        Used by both the provision and deprovision tasks and the StepActions they resolve,
+        so they cannot drift apart.
       type: string
       default: '0264e3b883a10032ee345899729f94bbe33a6c5f'
     - name: konflux-ci-revision
@@ -108,6 +109,14 @@ spec:
           value: "32"
         - name: memory
           value: "64"
+        # Provisioning capacity: compute-sizes, when set, overrides cpus/memory
+        # (kind-aws-provisioner passes --compute-sizes and skips --cpus/--memory).
+        # A diverse list of 32 vCPU / 128 GiB types across Intel + AMD generations
+        # widens the chance mapt finds capacity in whatever AZ it picks (AZ selection
+        # is internal to mapt and not settable here); 128 GiB also fixes the sub-64 GiB
+        # memory pressure seen with c8ine.8xlarge.
+        - name: compute-sizes
+          value: "m7i-flex.8xlarge,m7i.8xlarge,m6i.8xlarge,m5.8xlarge,m6a.8xlarge,m5a.8xlarge"
         - name: spot
           value: "false"
         - name: harden-control-plane
@@ -306,7 +315,7 @@ spec:
           - name: url
             value: https://github.com/konflux-ci/tekton-integration-catalog.git
           - name: revision
-            value: main
+            value: $(params.catalog-revision)
           - name: pathInRepo
             value: tasks/mapt-oci/kind-aws-spot/deprovision/0.1/kind-aws-deprovision.yaml
       params:
