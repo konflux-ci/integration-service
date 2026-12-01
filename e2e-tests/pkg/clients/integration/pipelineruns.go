@@ -222,9 +222,15 @@ func (i *IntegrationController) GetAnnotationIfExists(testNamespace, application
 }
 
 // WaitForBuildPipelineRunToGetAnnotated waits for given build pipeline to get annotated with a specific annotation.
-// In case of failure, this function retries till it gets timed out.
+// In case of failure, this function retries till it gets timed out. On timeout the returned
+// error embeds diagnostics (matched PipelineRuns, their annotations and managedFields) so a
+// missing annotation such as chains.tekton.dev/signed can be debugged from the test report
+// alone, without needing the controller logs from the failure window.
 func (i *IntegrationController) WaitForBuildPipelineRunToGetAnnotated(testNamespace, applicationName, componentName, annotationKey string) error {
-	return wait.PollUntilContextTimeout(context.Background(), constants.PipelineRunPollingInterval, 5*time.Minute, true, func(ctx context.Context) (done bool, err error) {
+	const timeout = 5 * time.Minute
+	lastLoggedResourceVersion := ""
+
+	pollErr := wait.PollUntilContextTimeout(context.Background(), constants.PipelineRunPollingInterval, timeout, true, func(ctx context.Context) (done bool, err error) {
 		pipelineRun, err := i.GetBuildPipelineRun(componentName, applicationName, testNamespace, false, "")
 		if err != nil {
 			ginkgo.GinkgoWriter.Printf("pipelinerun for Component %s/%s can't be gotten successfully. Error: %v", testNamespace, componentName, err)
@@ -233,11 +239,27 @@ func (i *IntegrationController) WaitForBuildPipelineRunToGetAnnotated(testNamesp
 
 		annotationValue, _ := i.GetAnnotationIfExists(testNamespace, applicationName, componentName, annotationKey)
 		if annotationValue == "" {
-			ginkgo.GinkgoWriter.Printf("build pipelinerun %s/%s doesn't contain annotation %s yet", testNamespace, pipelineRun.Name, annotationKey)
+			// Log once per resourceVersion change so a transient mutation (annotation present
+			// then removed) becomes visible in the test output.
+			if pipelineRun.ResourceVersion != lastLoggedResourceVersion {
+				lastLoggedResourceVersion = pipelineRun.ResourceVersion
+				ginkgo.GinkgoWriter.Printf("build pipelinerun %s/%s doesn't contain annotation %s yet (resourceVersion=%s); managedFields: %s",
+					testNamespace, pipelineRun.Name, annotationKey, pipelineRun.ResourceVersion, formatManagedFields(pipelineRun))
+			}
 			return false, nil
 		}
 		return true, nil
 	})
+
+	if pollErr == nil {
+		return nil
+	}
+
+	matched, listErr := i.ListMatchingBuildPipelineRuns(componentName, applicationName, testNamespace)
+	if listErr != nil {
+		return fmt.Errorf("timed out after %s waiting for annotation %q on build PipelineRun (diagnostics unavailable: %v): %w", timeout, annotationKey, listErr, pollErr)
+	}
+	return fmt.Errorf("timed out after %s waiting for annotation %q on build PipelineRun; %s", timeout, annotationKey, BuildPipelineRunDiagnostics(annotationKey, matched))
 }
 
 // WaitForBuildPipelineToBeFinished wait for given build pipeline to finish.
