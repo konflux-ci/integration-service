@@ -508,7 +508,7 @@ func (l *loader) GetAllSnapshots(ctx context.Context, c client.Client, applicati
 
 // GetAutoReleasePlansForApplication returns the ReleasePlans used by the application being processed. If matching
 // ReleasePlans are not found, an error will be returned. A ReleasePlan will only be returned if it has the
-// release.appstudio.openshift.io/auto-release label set to true or if it is missing the label entirely.
+// release.appstudio.openshift.io/auto-release or release.konflux-ci.dev/auto-release label set to true, or if it is missing the label entirely.
 // TODO: delete function when we remove support for old application model
 func (l *loader) GetAutoReleasePlansForApplication(ctx context.Context, c client.Client, application *oldapplicationapiv1alpha1.Application, snapshot *oldapplicationapiv1alpha1.Snapshot, shouldRelease bool) (*[]releasev1alpha1.ReleasePlan, error) {
 	allReleasePlans := &releasev1alpha1.ReleasePlanList{}
@@ -548,7 +548,7 @@ func (l *loader) GetAutoReleasePlansForApplication(ctx context.Context, c client
 
 // GetAutoReleasePlansForComponentGroup returns the ReleasePlans used by the component group being processed. If matching
 // ReleasePlans are not found, an error will be returned. A ReleasePlan will only be returned if it has the
-// release.appstudio.openshift.io/auto-release label set to true or if it is missing the label entirely.
+// release.appstudio.openshift.io/auto-release or release.konflux-ci.dev/auto-release label set to true, or if it is missing the label entirely.
 func (l *loader) GetAutoReleasePlansForComponentGroup(ctx context.Context, c client.Client, componentGroup *v1beta2.ComponentGroup, snapshot *oldapplicationapiv1alpha1.Snapshot, shouldRelease bool) (*[]releasev1alpha1.ReleasePlan, error) {
 	allReleasePlans := &releasev1alpha1.ReleasePlanList{}
 	filteredReleasePlans := &releasev1alpha1.ReleasePlanList{}

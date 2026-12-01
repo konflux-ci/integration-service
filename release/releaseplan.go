@@ -21,9 +21,9 @@ import (
 
 	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
 	"github.com/konflux-ci/integration-service/gitops"
+	"github.com/konflux-ci/integration-service/pkg/keys"
 	"github.com/konflux-ci/integration-service/pkg/tracing"
 	releasev1alpha1 "github.com/konflux-ci/release-service/api/v1alpha1"
-	releasemetadata "github.com/konflux-ci/release-service/metadata"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -33,13 +33,17 @@ func NewReleaseForReleasePlan(ctx context.Context, releasePlan *releasev1alpha1.
 	if shaShort != "" {
 		shaShort = "-" + shaShort
 	}
+	// The Snapshot carries the metadata style selected by the originating PipelineRun.
+	// Keep that style for the Release instead of re-selecting it from the ReleasePlan.
+	releaseStyle := keys.StyleOf(snapshot)
+	automatedLabel := keys.PrefixForStyle(keys.PrefixRelease, releaseStyle) + "/automated"
 
 	newRelease := &releasev1alpha1.Release{
 		ObjectMeta: metav1.ObjectMeta{
 			GenerateName: snapshot.Name + shaShort + "-",
 			Namespace:    snapshot.Namespace,
 			Labels: map[string]string{
-				releasemetadata.AutomatedLabel: "true",
+				automatedLabel: "true",
 			},
 		},
 		Spec: releasev1alpha1.ReleaseSpec{

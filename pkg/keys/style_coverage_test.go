@@ -36,6 +36,23 @@ var _ = Describe("style dispatch and compatibility helpers", func() {
 		Expect(keys.StyleOf(newFinalizer)).To(Equal(keys.StyleNew))
 	})
 
+	It("selects a style from a specific key pair", func() {
+		pair := keys.AutoRelease()
+		Expect(keys.StyleOfPair(nil, pair)).To(Equal(keys.StyleOld))
+		Expect(keys.StyleOfPair(styledMap("", nil, nil), keys.Same("custom.example/key"))).To(Equal(keys.StyleOld))
+		Expect(keys.StyleOfPair(styledMap("", map[string]string{pair.Old: "true"}, nil), pair)).To(Equal(keys.StyleOld))
+		Expect(keys.StyleOfPair(styledMap("", map[string]string{pair.New: "true"}, nil), pair)).To(Equal(keys.StyleNew))
+		Expect(keys.StyleOfPair(styledMap("", map[string]string{
+			pair.Old:                "true",
+			keys.Test("marker").New: "true",
+		}, nil), pair)).To(Equal(keys.StyleOld))
+		Expect(keys.StyleOfPair(styledMap("", map[string]string{
+			pair.Old: "true",
+			pair.New: "true",
+		}, nil), pair)).To(Equal(keys.StyleNew))
+		Expect(keys.StyleOfPair(styledMap("", nil, map[string]string{pair.New: "true"}), pair)).To(Equal(keys.StyleNew))
+	})
+
 	It("recognizes every owned key family and rejects malformed prefixes", func() {
 		ownedKeys := []string{
 			keys.AutoRelease().Old,
