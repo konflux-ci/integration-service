@@ -37,7 +37,7 @@ spec:
         tekton-integration-catalog commit that owns the cluster provisioning contract.
         Used for both the provision task and the StepActions it resolves, so they cannot drift apart.
       type: string
-      default: '0264e3b883a10032ee345899729f94bbe33a6c5f'
+      default: 'c7ade0168795d229e89e37f6c7acccade1680c86'
     - name: konflux-ci-revision
       description: >-
         konflux-ci revision used for BOTH the deploy-konflux task and the content it deploys.
@@ -108,6 +108,11 @@ spec:
           value: "32"
         - name: memory
           value: "64"
+        # TEMP TEST PR: compute-sizes overrides cpus/memory (kind-aws-provisioner passes
+        # --compute-sizes and skips --cpus/--memory). Keeps an AWS-capacity failure from
+        # masking the mapt #996 cloud-init validation.
+        - name: compute-sizes
+          value: "m7i-flex.8xlarge,m7i.8xlarge,m6i.8xlarge,m5.8xlarge,m6a.8xlarge,m5a.8xlarge"
         - name: spot
           value: "false"
         - name: harden-control-plane
