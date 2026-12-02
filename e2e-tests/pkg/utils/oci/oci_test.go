@@ -19,6 +19,7 @@ package oci
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -155,7 +156,9 @@ var _ = Describe("OCI Utilities", func() {
 				pipelineRunJSON, err := json.Marshal(expectedPipelineRun)
 				Expect(err).NotTo(HaveOccurred())
 
-				pipelineRunLayer, err := tarball.LayerFromReader(bytes.NewReader(pipelineRunJSON), tarball.WithMediaType(types.OCILayer))
+				pipelineRunLayer, err := tarball.LayerFromOpener(func() (io.ReadCloser, error) {
+					return io.NopCloser(bytes.NewReader(pipelineRunJSON)), nil
+				}, tarball.WithMediaType(types.OCILayer))
 				Expect(err).NotTo(HaveOccurred())
 				artifactImage, err := mutate.AppendLayers(empty.Image, pipelineRunLayer)
 				Expect(err).NotTo(HaveOccurred())

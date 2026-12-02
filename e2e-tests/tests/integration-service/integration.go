@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/konflux-ci/integration-service/e2e-tests/pkg/utils/build"
 	"github.com/konflux-ci/integration-service/e2e-tests/pkg/utils/oci"
 	"github.com/konflux-ci/integration-service/gitops"
+	"github.com/konflux-ci/integration-service/helpers"
 	"github.com/konflux-ci/integration-service/tekton"
 	tektonconsts "github.com/konflux-ci/integration-service/tekton/consts"
 	pipeline "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
