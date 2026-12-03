@@ -26,6 +26,48 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+var _ = Describe("FilterExpiredTerminalBatches", func() {
+	It("removes a completed batch whose completion exceeds the 24h TTL", func() {
+		now := time.Now()
+		oldCompletion := metav1.NewTime(now.Add(-25 * time.Hour))
+		batches := []v1beta2.ActiveBatch{
+			{BatchID: "old-done", Phase: v1beta2.BatchPhaseCompleted, CreatedAt: metav1.NewTime(now.Add(-48 * time.Hour)), CompletedAt: &oldCompletion},
+			{BatchID: "active", Phase: v1beta2.BatchPhaseAccumulating, CreatedAt: metav1.NewTime(now)},
+		}
+		result := nudging.FilterExpiredTerminalBatches(batches, now)
+		Expect(result).To(HaveLen(1))
+		Expect(result[0].BatchID).To(Equal("active"))
+	})
+
+	It("keeps a completed batch that is still within the 24h TTL", func() {
+		now := time.Now()
+		recent := metav1.NewTime(now.Add(-23 * time.Hour))
+		batches := []v1beta2.ActiveBatch{
+			{BatchID: "recent-done", Phase: v1beta2.BatchPhaseCompleted, CreatedAt: metav1.NewTime(now.Add(-48 * time.Hour)), CompletedAt: &recent},
+		}
+		result := nudging.FilterExpiredTerminalBatches(batches, now)
+		Expect(result).To(HaveLen(1))
+	})
+
+	It("removes a failed batch whose CreatedAt exceeds the 24h TTL", func() {
+		now := time.Now()
+		old := metav1.NewTime(now.Add(-48 * time.Hour))
+		batches := []v1beta2.ActiveBatch{
+			{BatchID: "old-failed", Phase: v1beta2.BatchPhaseFailed, CreatedAt: old},
+			{BatchID: "old-blocked", Phase: v1beta2.BatchPhaseBlocked, CreatedAt: old},
+		}
+		result := nudging.FilterExpiredTerminalBatches(batches, now)
+		Expect(result).To(HaveLen(1))
+		Expect(result[0].BatchID).To(Equal("old-blocked"))
+	})
+
+	It("uses CreatedAt for completed batches created before CompletedAt was added", func() {
+		now := time.Now()
+		batches := []v1beta2.ActiveBatch{{BatchID: "legacy-done", Phase: v1beta2.BatchPhaseCompleted, CreatedAt: metav1.NewTime(now.Add(-25 * time.Hour))}}
+		Expect(nudging.FilterExpiredTerminalBatches(batches, now)).To(BeEmpty())
+	})
+})
+
 var _ = Describe("batchShouldFire", func() {
 	It("fires when FireAt has elapsed", func() {
 		now := time.Now()
@@ -134,6 +176,33 @@ var _ = Describe("nextBatchWakeDuration", func() {
 			{Phase: v1beta2.BatchPhaseFiring},
 		}
 		Expect(nudging.NextBatchWakeDuration(batches)).To(Equal(time.Nanosecond))
+	})
+
+	It("schedules retained terminal batches from their terminal time", func() {
+		now := time.Now()
+		completedAt := metav1.NewTime(now.Add(-time.Hour))
+		batches := []v1beta2.ActiveBatch{
+			{
+				Phase:       v1beta2.BatchPhaseCompleted,
+				CreatedAt:   metav1.NewTime(now.Add(-48 * time.Hour)),
+				CompletedAt: &completedAt,
+			},
+		}
+
+		wake := nudging.NextBatchWakeDuration(batches)
+		Expect(wake).To(BeNumerically(">", 22*time.Hour))
+		Expect(wake).To(BeNumerically("<=", 23*time.Hour))
+	})
+
+	It("returns immediately when a terminal batch is past its retention TTL", func() {
+		batches := []v1beta2.ActiveBatch{
+			{
+				Phase:     v1beta2.BatchPhaseFailed,
+				CreatedAt: metav1.NewTime(time.Now().Add(-25 * time.Hour)),
+			},
+		}
+
+		Expect(nudging.NextBatchWakeDuration(batches)).To(Equal(time.Duration(0)))
 	})
 
 	It("should return the shortest positive wait among accumulating batches", func() {
