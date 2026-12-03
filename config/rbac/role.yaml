@@ -33,6 +33,7 @@ rules:
   - serviceaccounts
   verbs:
   - create
+  - delete
   - get
   - list
   - update
@@ -109,6 +110,7 @@ rules:
   - konflux-ci.dev
   resources:
   - componentgroups
+  - components
   - nudgeconfigs
   verbs:
   - get
@@ -120,24 +122,19 @@ rules:
   - konflux-ci.dev
   resources:
   - componentgroups/finalizers
+  - components/finalizers
   verbs:
   - update
 - apiGroups:
   - konflux-ci.dev
   resources:
   - componentgroups/status
+  - components/status
   - nudgeconfigs/status
   verbs:
   - get
   - patch
   - update
-- apiGroups:
-  - konflux-ci.dev
-  resources:
-  - components
-  verbs:
-  - get
-  - list
 - apiGroups:
   - pipelinesascode.tekton.dev
   resources:
@@ -160,8 +157,10 @@ rules:
   - rolebindings
   verbs:
   - create
+  - delete
   - get
   - list
+  - update
   - watch
 - apiGroups:
   - resolution.tekton.dev

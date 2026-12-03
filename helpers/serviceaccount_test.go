@@ -160,22 +160,40 @@ var _ = Describe("Helpers for the per-component integration pipeline ServiceAcco
 			Expect(second.ResourceVersion).To(Equal(first.ResourceVersion))
 		})
 
-		It("leaves an existing object as it is when it has no owner or something else owns it", func() {
+		It("adds the owner reference to an existing object that has no owner or that something else owns", func() {
 			otherComponent := componentRef(previousUID)
 			otherComponent.Name = "another-component"
 			c := newClient(interceptor.Funcs{}, account(), binding(otherComponent))
-			before := &rbacv1.RoleBinding{}
-			Expect(c.Get(ctx, key, before)).To(Succeed())
+
+			Expect(helpers.EnsureIntegrationPipelineServiceAccountExists(ctx, c, log, owner)).To(Succeed())
+
+			// the ServiceAccount had no owner, so it now has only the owner reference to owner
+			sa := &corev1.ServiceAccount{}
+			Expect(c.Get(ctx, key, sa)).To(Succeed())
+			Expect(sa.OwnerReferences).To(ConsistOf(componentRef(ownerUID)))
+			// the RoleBinding keeps the other owner and gains the owner reference to owner
+			rb := &rbacv1.RoleBinding{}
+			Expect(c.Get(ctx, key, rb)).To(Succeed())
+			Expect(rb.OwnerReferences).To(ConsistOf(otherComponent, componentRef(ownerUID)))
+		})
+
+		It("adds the owner reference to an object owned by a Component of the same name in another API group", func() {
+			// the migration case: its-pipeline-<name> was made for the old appstudio.redhat.com Component
+			// and the new konflux-ci.dev Component of the same name adopts it by adding its owner reference.
+			const previousGroupUID = types.UID("abcdefab-1234-5678-9abc-def012345678")
+			otherGroup := metav1.OwnerReference{
+				APIVersion: "konflux-ci.dev/v1alpha1",
+				Kind:       "Component",
+				Name:       ownerName,
+				UID:        previousGroupUID,
+			}
+			c := newClient(interceptor.Funcs{}, account(otherGroup))
 
 			Expect(helpers.EnsureIntegrationPipelineServiceAccountExists(ctx, c, log, owner)).To(Succeed())
 
 			sa := &corev1.ServiceAccount{}
 			Expect(c.Get(ctx, key, sa)).To(Succeed())
-			Expect(sa.OwnerReferences).To(BeEmpty())
-			rb := &rbacv1.RoleBinding{}
-			Expect(c.Get(ctx, key, rb)).To(Succeed())
-			Expect(rb.OwnerReferences).To(ConsistOf(otherComponent))
-			Expect(rb.ResourceVersion).To(Equal(before.ResourceVersion))
+			Expect(sa.OwnerReferences).To(ConsistOf(otherGroup, componentRef(ownerUID)))
 		})
 
 		It("reports a stale owner when the ServiceAccount belongs to a previous Component of the same name", func() {
@@ -257,14 +275,14 @@ var _ = Describe("Helpers for the per-component integration pipeline ServiceAcco
 			Expect(c.Get(ctx, key, &corev1.ServiceAccount{})).To(Succeed())
 		})
 
-		It("reads the object again and leaves it as it is when it appears between the read and the create", func() {
+		It("reads the object again and adds its owner reference when it appears between the read and the create", func() {
 			c := newClient(notFoundOnFirstAccountRead(nil), account())
 
 			Expect(helpers.EnsureIntegrationPipelineServiceAccountExists(ctx, c, log, owner)).To(Succeed())
 
 			sa := &corev1.ServiceAccount{}
 			Expect(c.Get(ctx, key, sa)).To(Succeed())
-			Expect(sa.OwnerReferences).To(BeEmpty())
+			Expect(sa.OwnerReferences).To(ConsistOf(componentRef(ownerUID)))
 			Expect(c.Get(ctx, key, &rbacv1.RoleBinding{})).To(Succeed())
 		})
 

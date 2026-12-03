@@ -61,11 +61,16 @@ Monitors IntegrationTestScenario CRs and manages the following:
 - Ensures the `components-namespace-pull` image pull secret exists and is linked on the ServiceAccount's `imagePullSecrets` and `secrets`
 - Ensures the RoleBinding for the ServiceAccount to the `konflux-integration-runner` ClusterRole exists
 
-### Component Controller
+### Component Controllers
 
-Monitors `appstudio.redhat.com` Component CRs and manages the following:
+Two Component controllers exist, one per Component API group.
+
+**konflux-ci.dev Component controller** (registered as `component`): watches `konflux-ci.dev` Component CRs and manages the following:
 - Ensures the per-component `its-pipeline-<component>` ServiceAccount and a RoleBinding of the same name to the `konflux-integration-runner` ClusterRole (the role the shared runner account uses) exist when a Component is created, with or without an Application. Both are owned by the Component and removed with it. The account's `imagePullSecrets` list is left empty. The snapshot controller links the component repository's push secret, `components-namespace-pull` and the names on the `secrets` list of `konflux-integration-runner` into the account's `secrets` list just before it creates an integration PipelineRun that runs as that account.
-- Regenerates the latest Snapshot in case of component deletion based on the Application contents. This part is planned to be deprecated in favor of the ComponentGroup model.
+
+**appstudio.redhat.com Component controller** (registered as `appstudio-component`): watches `appstudio.redhat.com` Component CRs and manages the following:
+- Ensures the same per-component `its-pipeline-<component>` ServiceAccount and RoleBinding exist when a Component is created, with or without an Application.
+- Regenerates the latest Snapshot in case of component deletion based on the Application contents. This part, along with the controller itself, is planned to be deprecated in favor of the ComponentGroup model.
 
 ## Dependencies
 
