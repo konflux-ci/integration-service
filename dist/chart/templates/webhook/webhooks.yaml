@@ -31,6 +31,27 @@ webhooks:
       - CREATE
       - UPDATE
       - DELETE
+    resources:
+    - integrationtestscenarios
+    sideEffects: None
+  - name: dkonfluxintegrationtestscenario.kb.io
+    admissionReviewVersions:
+    - v1
+    clientConfig:
+      service:
+        name: integration-service-webhook-service
+        namespace: {{ .Values.namespace | default .Release.Namespace }}
+        path: /mutate-konflux-ci-dev-v1beta2-integrationtestscenario
+    failurePolicy: Ignore
+    rules:
+    - apiGroups:
+      - konflux-ci.dev
+      apiVersions:
+      - v1beta2
+      operations:
+      - CREATE
+      - UPDATE
+      - DELETE
       resources:
       - integrationtestscenarios
     sideEffects: None
@@ -112,6 +133,27 @@ webhooks:
           - DELETE
         apiGroups:
           - appstudio.redhat.com
+        apiVersions:
+          - v1beta2
+        resources:
+          - integrationtestscenarios
+  - name: vkonfluxintegrationtestscenario.kb.io
+    clientConfig:
+      service:
+        name: integration-service-webhook-service
+        namespace: {{ .Values.namespace | default .Release.Namespace }}
+        path: /validate-konflux-ci-dev-v1beta2-integrationtestscenario
+    failurePolicy: Fail
+    sideEffects: None
+    admissionReviewVersions:
+      - v1
+    rules:
+      - operations:
+          - CREATE
+          - UPDATE
+          - DELETE
+        apiGroups:
+          - konflux-ci.dev
         apiVersions:
           - v1beta2
         resources:

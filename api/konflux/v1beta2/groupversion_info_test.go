@@ -28,6 +28,11 @@ func TestAddToSchemeRegistersKonfluxResources(t *testing.T) {
 			obj:  &NudgeConfig{},
 			want: GroupVersion.WithKind("NudgeConfig"),
 		},
+		{
+			name: "IntegrationTestScenario",
+			obj:  &IntegrationTestScenario{},
+			want: GroupVersion.WithKind("IntegrationTestScenario"),
+		},
 	}
 
 	for _, tt := range tests {

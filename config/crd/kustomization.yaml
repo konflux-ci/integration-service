@@ -3,6 +3,7 @@
 # It should be run by config/default
 resources:
 - bases/appstudio.redhat.com_integrationtestscenarios.yaml
+- bases/konflux-ci.dev_integrationtestscenarios.yaml
 - bases/konflux-ci.dev_componentgroups.yaml
 - bases/konflux-ci.dev_nudgeconfigs.yaml
 #+kubebuilder:scaffold:crdkustomizeresource
@@ -20,6 +21,15 @@ patches:
     version: v1
     kind: CustomResourceDefinition
     name: integrationtestscenarios.appstudio.redhat.com
+  options:
+    allowKindChange: false
+    allowNameChange: false
+- path: patches/oneof_in_konflux_integrationtestscenarios.yaml
+  target:
+    group: apiextensions.k8s.io
+    version: v1
+    kind: CustomResourceDefinition
+    name: integrationtestscenarios.konflux-ci.dev
   options:
     allowKindChange: false
     allowNameChange: false

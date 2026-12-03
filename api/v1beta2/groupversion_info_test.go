@@ -77,4 +77,7 @@ func TestAddToSchemeDoesNotRegisterKonfluxResources(t *testing.T) {
 	if _, _, err := scheme.ObjectKinds(&ComponentGroup{}); err == nil {
 		t.Fatal("legacy AddToScheme unexpectedly registered the Konflux ComponentGroup type")
 	}
+	if _, _, err := scheme.ObjectKinds(&konfluxv1beta2.IntegrationTestScenario{}); err == nil {
+		t.Fatal("legacy AddToScheme unexpectedly registered the Konflux IntegrationTestScenario type")
+	}
 }
