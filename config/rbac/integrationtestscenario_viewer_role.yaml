@@ -15,6 +15,7 @@ metadata:
 rules:
 - apiGroups:
   - appstudio.redhat.com
+  - konflux-ci.dev
   resources:
   - integrationtestscenarios
   verbs:
@@ -23,6 +24,7 @@ rules:
   - watch
 - apiGroups:
   - appstudio.redhat.com
+  - konflux-ci.dev
   resources:
   - integrationtestscenarios/status
   verbs:

@@ -16,7 +16,8 @@ The [Konflux architecture documentation](https://github.com/konflux-ci/architect
 ## Repository Structure
 
 ```
-api/v1beta2/           # CRD types
+api/konflux/v1beta2/   # Canonical CRD types
+api/v1beta2/           # Aliases of the konflux-ci.dev types
 internal/controller/   # Reconcilers: buildpipeline/, component/, componentgroup/, integrationpipeline/, scenario/, snapshot/, statusreport/
 internal/webhooks      # Webhooks
 loader/                # ObjectLoader interface — abstracts K8s resource fetching
@@ -64,7 +65,7 @@ The `ObjectLoader` interface is exported but internal to this service — no dow
 - **Git**: conventional commits with Jira ticket as scope — `type(issue-id): description` — use the Jira ticket as scope when one exists (e.g. `feat(STONEINTG-1519): create PR group snapshots`), or the GitHub issue number when no Jira ticket is associated (e.g. `fix(#1790): skip no-newline markers in diff parser`)
 - Follow [Kubernetes coding conventions](https://github.com/kubernetes/community/blob/master/contributors/guide/coding-conventions.md)
 - Log via `IntegrationLogger` from `helpers/logs` added as the adapter's `logger`, wrap errors with `fmt.Errorf("context: %w", err)`
-- **API changes**: edit types in `api/v1beta2/`, then `make generate manifests`
+- **API changes**: edit types in `api/v1beta2/` and `api/konflux/v1beta2/`, then `make generate manifests`
 - **Controller changes**: implement in `internal/controller/<resource>/<resource>_adapter.go`
 - **Webhooks**: add to `internal/webhooks/<resource>/`
 - **Tests**: unit tests alongside code using Ginkgo + envtest; E2E tests are located in `e2e-tests/tests`. When running unit tests, prefer `make test` so envtest assets are configured automatically. If running `go test` directly for packages that use envtest/webhooks, first export `KUBEBUILDER_ASSETS` with the setup-envtest path, for example: `export KUBEBUILDER_ASSETS="$(./bin/setup-envtest use 1.29 -p path)"`.

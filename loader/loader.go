@@ -25,7 +25,7 @@ import (
 	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/konflux/v1alpha1"
 	oldapplicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
 	imagerepositoryv1alpha1 "github.com/konflux-ci/image-controller/api/v1alpha1"
-	"github.com/konflux-ci/integration-service/api/konflux/v1beta2"
+	konfluxv1beta2 "github.com/konflux-ci/integration-service/api/konflux/v1beta2"
 	integrationv1beta2 "github.com/konflux-ci/integration-service/api/v1beta2"
 	"github.com/konflux-ci/integration-service/gitops"
 	"github.com/konflux-ci/integration-service/helpers"
@@ -59,26 +59,26 @@ type ObjectLoader interface {
 	GetAllApplicationComponents(ctx context.Context, c client.Client, application *oldapplicationapiv1alpha1.Application) (*[]oldapplicationapiv1alpha1.Component, error)
 	GetAllComponentsInNamespace(ctx context.Context, c client.Client, namespace string) (*[]oldapplicationapiv1alpha1.Component, error)
 	GetApplicationFromSnapshot(ctx context.Context, c client.Client, snapshot *oldapplicationapiv1alpha1.Snapshot) (*oldapplicationapiv1alpha1.Application, error)
-	GetComponentGroupFromSnapshot(ctx context.Context, c client.Client, snapshot *oldapplicationapiv1alpha1.Snapshot) (*v1beta2.ComponentGroup, error)
+	GetComponentGroupFromSnapshot(ctx context.Context, c client.Client, snapshot *oldapplicationapiv1alpha1.Snapshot) (*konfluxv1beta2.ComponentGroup, error)
 	GetComponentFromSnapshot(ctx context.Context, c client.Client, snapshot *oldapplicationapiv1alpha1.Snapshot) (*oldapplicationapiv1alpha1.Component, error)
 	GetComponentFromPipelineRun(ctx context.Context, c client.Client, pipelineRun *tektonv1.PipelineRun) (*oldapplicationapiv1alpha1.Component, error)
 	GetApplicationFromPipelineRun(ctx context.Context, c client.Client, pipelineRun *tektonv1.PipelineRun) (*oldapplicationapiv1alpha1.Application, error)
 	GetApplicationFromComponent(ctx context.Context, c client.Client, component *oldapplicationapiv1alpha1.Component) (*oldapplicationapiv1alpha1.Application, error)
-	GetComponentGroupsForComponentVersion(ctx context.Context, c client.Client, componentName, namespace, version string) (*[]v1beta2.ComponentGroup, error)
+	GetComponentGroupsForComponentVersion(ctx context.Context, c client.Client, componentName, namespace, version string) (*[]konfluxv1beta2.ComponentGroup, error)
 	GetSnapshotFromPipelineRun(ctx context.Context, c client.Client, pipelineRun *tektonv1.PipelineRun) (*oldapplicationapiv1alpha1.Snapshot, error)
 	GetAllIntegrationTestScenariosForApplication(ctx context.Context, c client.Client, application *oldapplicationapiv1alpha1.Application) (*[]integrationv1beta2.IntegrationTestScenario, error)
-	GetAllIntegrationTestScenariosForComponentGroup(ctx context.Context, c client.Client, componentGroup *v1beta2.ComponentGroup) (*[]integrationv1beta2.IntegrationTestScenario, error)
-	GetAllIntegrationTestScenariosForComponentGroups(ctx context.Context, c client.Client, componentGroups *[]v1beta2.ComponentGroup) (*[]integrationv1beta2.IntegrationTestScenario, error)
+	GetAllIntegrationTestScenariosForComponentGroup(ctx context.Context, c client.Client, componentGroup *konfluxv1beta2.ComponentGroup) (*[]integrationv1beta2.IntegrationTestScenario, error)
+	GetAllIntegrationTestScenariosForComponentGroups(ctx context.Context, c client.Client, componentGroups *[]konfluxv1beta2.ComponentGroup) (*[]integrationv1beta2.IntegrationTestScenario, error)
 	GetRequiredIntegrationTestScenariosForSnapshotApplication(ctx context.Context, c client.Client, application *oldapplicationapiv1alpha1.Application, snapshot *oldapplicationapiv1alpha1.Snapshot) (*[]integrationv1beta2.IntegrationTestScenario, error)
-	GetRequiredIntegrationTestScenariosForSnapshot(ctx context.Context, c client.Client, componentGroup *v1beta2.ComponentGroup, snapshot *oldapplicationapiv1alpha1.Snapshot) (*[]integrationv1beta2.IntegrationTestScenario, error)
+	GetRequiredIntegrationTestScenariosForSnapshot(ctx context.Context, c client.Client, componentGroup *konfluxv1beta2.ComponentGroup, snapshot *oldapplicationapiv1alpha1.Snapshot) (*[]integrationv1beta2.IntegrationTestScenario, error)
 	GetAllIntegrationTestScenariosForSnapshotApplication(ctx context.Context, c client.Client, application *oldapplicationapiv1alpha1.Application, snapshot *oldapplicationapiv1alpha1.Snapshot) (*[]integrationv1beta2.IntegrationTestScenario, error)
-	GetAllIntegrationTestScenariosForSnapshot(ctx context.Context, c client.Client, componentGroup *v1beta2.ComponentGroup, snapshot *oldapplicationapiv1alpha1.Snapshot) (*[]integrationv1beta2.IntegrationTestScenario, error)
+	GetAllIntegrationTestScenariosForSnapshot(ctx context.Context, c client.Client, componentGroup *konfluxv1beta2.ComponentGroup, snapshot *oldapplicationapiv1alpha1.Snapshot) (*[]integrationv1beta2.IntegrationTestScenario, error)
 	GetAllPipelineRunsForSnapshotAndScenario(ctx context.Context, c client.Client, snapshot *oldapplicationapiv1alpha1.Snapshot, integrationTestScenario *integrationv1beta2.IntegrationTestScenario) (*[]tektonv1.PipelineRun, error)
 	GetAllSnapshots(ctx context.Context, c client.Client, application *oldapplicationapiv1alpha1.Application) (*[]oldapplicationapiv1alpha1.Snapshot, error)
 	GetAutoReleasePlansForApplication(ctx context.Context, c client.Client, application *oldapplicationapiv1alpha1.Application, snapshot *oldapplicationapiv1alpha1.Snapshot, shouldRelease bool) (*[]releasev1alpha1.ReleasePlan, error)
-	GetAutoReleasePlansForComponentGroup(ctx context.Context, c client.Client, componentGroup *v1beta2.ComponentGroup, snapshot *oldapplicationapiv1alpha1.Snapshot, shouldRelease bool) (*[]releasev1alpha1.ReleasePlan, error)
+	GetAutoReleasePlansForComponentGroup(ctx context.Context, c client.Client, componentGroup *konfluxv1beta2.ComponentGroup, snapshot *oldapplicationapiv1alpha1.Snapshot, shouldRelease bool) (*[]releasev1alpha1.ReleasePlan, error)
 	GetScenario(ctx context.Context, c client.Client, name, namespace string) (*integrationv1beta2.IntegrationTestScenario, error)
-	GetComponentGroup(ctx context.Context, c client.Client, name, namespace string) (*v1beta2.ComponentGroup, error)
+	GetComponentGroup(ctx context.Context, c client.Client, name, namespace string) (*konfluxv1beta2.ComponentGroup, error)
 	GetAllSnapshotsForBuildPipelineRunApplication(ctx context.Context, c client.Client, pipelineRun *tektonv1.PipelineRun) (*[]oldapplicationapiv1alpha1.Snapshot, error)
 	GetAllSnapshotsForBuildPipelineRun(ctx context.Context, c client.Client, pipelineRun *tektonv1.PipelineRun, componentGroupNames []string) (*map[string][]oldapplicationapiv1alpha1.Snapshot, error)
 	GetAllSnapshotsForPR(ctx context.Context, c client.Client, object metav1.ObjectMeta, componentName, pullRequest string) (*[]oldapplicationapiv1alpha1.Snapshot, error)
@@ -100,10 +100,10 @@ type ObjectLoader interface {
 	GetPRComponentSnapshotsForComponentApplication(ctx context.Context, c client.Client, namespace, applicationName, componentName, prNumber string) (*[]oldapplicationapiv1alpha1.Snapshot, error)
 	GetPRComponentSnapshotsForComponent(ctx context.Context, c client.Client, componentGroupNames []string, namespace, componentName, prNumber string) (*[]oldapplicationapiv1alpha1.Snapshot, error)
 	GetPushComponentSnapshotsForComponent(ctx context.Context, c client.Client, snapshot *oldapplicationapiv1alpha1.Snapshot) (*[]oldapplicationapiv1alpha1.Snapshot, error)
-	GetComponentGroupsContainingComponentGroup(ctx context.Context, c client.Client, childComponentGroup *v1beta2.ComponentGroup) ([]v1beta2.ComponentGroup, error)
-	GetAllComponentGroupsInNamespace(ctx context.Context, c client.Client, namespace string) ([]v1beta2.ComponentGroup, error)
-	GetNestedComponentGroupsForComponentGroup(ctx context.Context, c client.Client, componentGroup *v1beta2.ComponentGroup) ([]v1beta2.ComponentGroup, error)
-	GetNudgeConfigForNamespace(ctx context.Context, c client.Client, namespace string) (*v1beta2.NudgeConfig, error)
+	GetComponentGroupsContainingComponentGroup(ctx context.Context, c client.Client, childComponentGroup *konfluxv1beta2.ComponentGroup) ([]konfluxv1beta2.ComponentGroup, error)
+	GetAllComponentGroupsInNamespace(ctx context.Context, c client.Client, namespace string) ([]konfluxv1beta2.ComponentGroup, error)
+	GetNestedComponentGroupsForComponentGroup(ctx context.Context, c client.Client, componentGroup *konfluxv1beta2.ComponentGroup) ([]konfluxv1beta2.ComponentGroup, error)
+	GetNudgeConfigForNamespace(ctx context.Context, c client.Client, namespace string) (*konfluxv1beta2.NudgeConfig, error)
 	GetSecret(ctx context.Context, c client.Client, name, namespace string) (*corev1.Secret, error)
 	GetServiceAccount(ctx context.Context, c client.Client, name, namespace string) (*corev1.ServiceAccount, error)
 	GetAllRepositoriesInNamespace(ctx context.Context, c client.Client, namespace string) (*[]pacv1alpha1.Repository, error)
@@ -314,7 +314,7 @@ func (l *loader) GetApplicationFromComponent(ctx context.Context, c client.Clien
 
 // GetComponentGroupsForComponentVersion loads from the cluster a list of ComponentGroups that use the given ComponentVerison. If
 // the Component does not belong to any ComponentGroups then an empty list will be returned
-func (l *loader) GetComponentGroupsForComponentVersion(ctx context.Context, c client.Client, componentName, namespace, version string) (*[]v1beta2.ComponentGroup, error) {
+func (l *loader) GetComponentGroupsForComponentVersion(ctx context.Context, c client.Client, componentName, namespace, version string) (*[]konfluxv1beta2.ComponentGroup, error) {
 	// Kubernetes FieldSelector cannot filter by "spec.components contains item where name=X and componentBranch.name=Y"
 	// (only top-level or CRD selectableFields are supported, not array containment). List all in namespace and filter in Go.
 	componentGroups, err := l.GetAllComponentGroupsInNamespace(ctx, c, namespace)
@@ -326,7 +326,7 @@ func (l *loader) GetComponentGroupsForComponentVersion(ctx context.Context, c cl
 	// amounts of data every time a build pipeline completes.  If this becomes a performance issue we can implement an annotation
 	// that contains a list of all components in the ComponentGroup. Then we just have to filter the (smaller) list of
 	// ComponentGroups for matching versions.
-	var result []v1beta2.ComponentGroup
+	var result []konfluxv1beta2.ComponentGroup
 	for i := range componentGroups {
 		cg := componentGroups[i]
 		for j := range cg.Spec.Components {
@@ -365,40 +365,24 @@ func (l *loader) GetSnapshotFromPipelineRun(ctx context.Context, c client.Client
 
 // GetAllIntegrationTestScenariosForApplication returns all IntegrationTestScenarios used by the application being processed.
 func (l *loader) GetAllIntegrationTestScenariosForApplication(ctx context.Context, c client.Client, application *oldapplicationapiv1alpha1.Application) (*[]integrationv1beta2.IntegrationTestScenario, error) {
-	integrationList := &integrationv1beta2.IntegrationTestScenarioList{}
-
-	opts := &client.ListOptions{
-		Namespace:     application.Namespace,
-		FieldSelector: fields.OneTermEqualSelector("spec.application", application.Name),
-	}
-
-	err := c.List(ctx, integrationList, opts)
+	scenarios, err := l.listScenariosByField(ctx, c, application.Namespace, "spec.application", application.Name)
 	if err != nil {
 		return nil, err
 	}
-
-	return &integrationList.Items, nil
+	return &scenarios, nil
 }
 
 // GetAllIntegrationTestScenariosForComponentGroup returns all IntegrationTestScenarios used by a single ComponentGroup
-func (l *loader) GetAllIntegrationTestScenariosForComponentGroup(ctx context.Context, c client.Client, componentGroup *v1beta2.ComponentGroup) (*[]integrationv1beta2.IntegrationTestScenario, error) {
-	integrationList := &integrationv1beta2.IntegrationTestScenarioList{}
-
-	opts := &client.ListOptions{
-		Namespace:     componentGroup.Namespace,
-		FieldSelector: fields.OneTermEqualSelector("spec.componentGroup", componentGroup.Name),
-	}
-
-	err := c.List(ctx, integrationList, opts)
+func (l *loader) GetAllIntegrationTestScenariosForComponentGroup(ctx context.Context, c client.Client, componentGroup *konfluxv1beta2.ComponentGroup) (*[]integrationv1beta2.IntegrationTestScenario, error) {
+	scenarios, err := l.listScenariosByField(ctx, c, componentGroup.Namespace, "spec.componentGroup", componentGroup.Name)
 	if err != nil {
 		return nil, err
 	}
-
-	return &integrationList.Items, nil
+	return &scenarios, nil
 }
 
 // GetAllIntegrationTestScenariosForComponentGroup returns all IntegrationTestScenarios used by all ComponentGroups in the list. No deduplication is required since an ITS can only belong to one ComponentGroup
-func (l *loader) GetAllIntegrationTestScenariosForComponentGroups(ctx context.Context, c client.Client, componentGroups *[]v1beta2.ComponentGroup) (*[]integrationv1beta2.IntegrationTestScenario, error) {
+func (l *loader) GetAllIntegrationTestScenariosForComponentGroups(ctx context.Context, c client.Client, componentGroups *[]konfluxv1beta2.ComponentGroup) (*[]integrationv1beta2.IntegrationTestScenario, error) {
 	scenarios := []integrationv1beta2.IntegrationTestScenario{}
 	for _, componentGroup := range *componentGroups {
 		items, err := l.GetAllIntegrationTestScenariosForComponentGroup(ctx, c, &componentGroup)
@@ -417,47 +401,33 @@ func (l *loader) GetAllIntegrationTestScenariosForComponentGroups(ctx context.Co
 // label not set to true or if it is missing the label entirely, and have the correct context for the defined snapshot.
 // TODO: delete when we remove old application-specific code
 func (l *loader) GetRequiredIntegrationTestScenariosForSnapshotApplication(ctx context.Context, c client.Client, application *oldapplicationapiv1alpha1.Application, snapshot *oldapplicationapiv1alpha1.Snapshot) (*[]integrationv1beta2.IntegrationTestScenario, error) {
-	integrationList := &integrationv1beta2.IntegrationTestScenarioList{}
-
-	opts := &client.ListOptions{
-		Namespace:     application.Namespace,
-		FieldSelector: fields.OneTermEqualSelector("spec.application", application.Name),
-	}
-
-	err := c.List(ctx, integrationList, opts)
+	scenarios, err := l.listScenariosByField(ctx, c, application.Namespace, "spec.application", application.Name)
 	if err != nil {
 		return nil, err
 	}
 
-	requiredScenarios := filterRequiredIntegrationTestScenarios(integrationList.Items)
+	requiredScenarios := filterRequiredIntegrationTestScenarios(scenarios)
 	integrationTestScenarios := gitops.FilterIntegrationTestScenariosWithContext(&requiredScenarios, snapshot)
 	return integrationTestScenarios, nil
 }
 
 // GetComponentGroupFromSnapshot loads from the cluster the ComponentGroup referenced in the given Snapshot.
 // If the Snapshot doesn't specify a ComponentGroup or it is not found in the cluster, an error will be returned.
-func (l *loader) GetComponentGroupFromSnapshot(ctx context.Context, c client.Client, snapshot *oldapplicationapiv1alpha1.Snapshot) (*v1beta2.ComponentGroup, error) {
-	componentGroup := &v1beta2.ComponentGroup{}
+func (l *loader) GetComponentGroupFromSnapshot(ctx context.Context, c client.Client, snapshot *oldapplicationapiv1alpha1.Snapshot) (*konfluxv1beta2.ComponentGroup, error) {
+	componentGroup := &konfluxv1beta2.ComponentGroup{}
 	return componentGroup, toolkit.GetObject(snapshot.Spec.ComponentGroup, snapshot.Namespace, c, ctx, componentGroup)
 }
 
 // GetRequiredIntegrationTestScenariosForSnapshot returns the IntegrationTestScenarios used by the ComponentGroup and snapshot being processed.
 // An IntegrationTestScenario will only be returned if it has the test.appstudio.openshift.io/optional
 // label not set to true or if it is missing the label entirely, and has the correct context for the defined snapshot.
-func (l *loader) GetRequiredIntegrationTestScenariosForSnapshot(ctx context.Context, c client.Client, componentGroup *v1beta2.ComponentGroup, snapshot *oldapplicationapiv1alpha1.Snapshot) (*[]integrationv1beta2.IntegrationTestScenario, error) {
-	integrationList := &integrationv1beta2.IntegrationTestScenarioList{}
-
-	opts := &client.ListOptions{
-		Namespace:     componentGroup.Namespace,
-		FieldSelector: fields.OneTermEqualSelector("spec.componentGroup", componentGroup.Name),
-	}
-
-	err := c.List(ctx, integrationList, opts)
+func (l *loader) GetRequiredIntegrationTestScenariosForSnapshot(ctx context.Context, c client.Client, componentGroup *konfluxv1beta2.ComponentGroup, snapshot *oldapplicationapiv1alpha1.Snapshot) (*[]integrationv1beta2.IntegrationTestScenario, error) {
+	scenarios, err := l.listScenariosByField(ctx, c, componentGroup.Namespace, "spec.componentGroup", componentGroup.Name)
 	if err != nil {
 		return nil, err
 	}
 
-	requiredScenarios := filterRequiredIntegrationTestScenarios(integrationList.Items)
+	requiredScenarios := filterRequiredIntegrationTestScenarios(scenarios)
 	integrationTestScenarios := gitops.FilterIntegrationTestScenariosWithContext(&requiredScenarios, snapshot)
 	return integrationTestScenarios, nil
 }
@@ -479,7 +449,7 @@ func (l *loader) GetAllIntegrationTestScenariosForSnapshotApplication(ctx contex
 // GetAllIntegrationTestScenariosForSnapshot returns the IntegrationTestScenarios used by the application and snapshot being processed.
 // All the IntegrationTestScenarios will be returned regardless of whether it has the test.appstudio.openshift.io/optional
 // label not set to true or if it is missing the label entirely, but they will have the correct context for the defined snapshot.
-func (l *loader) GetAllIntegrationTestScenariosForSnapshot(ctx context.Context, c client.Client, componentGroup *v1beta2.ComponentGroup, snapshot *oldapplicationapiv1alpha1.Snapshot) (*[]integrationv1beta2.IntegrationTestScenario, error) {
+func (l *loader) GetAllIntegrationTestScenariosForSnapshot(ctx context.Context, c client.Client, componentGroup *konfluxv1beta2.ComponentGroup, snapshot *oldapplicationapiv1alpha1.Snapshot) (*[]integrationv1beta2.IntegrationTestScenario, error) {
 	integrationList, err := l.GetAllIntegrationTestScenariosForComponentGroup(ctx, c, componentGroup)
 	if err != nil {
 		return nil, err
@@ -565,7 +535,7 @@ func (l *loader) GetAutoReleasePlansForApplication(ctx context.Context, c client
 // GetAutoReleasePlansForComponentGroup returns the ReleasePlans used by the component group being processed. If matching
 // ReleasePlans are not found, an error will be returned. A ReleasePlan will only be returned if it has the
 // release.appstudio.openshift.io/auto-release or release.konflux-ci.dev/auto-release label set to true, or if it is missing the label entirely.
-func (l *loader) GetAutoReleasePlansForComponentGroup(ctx context.Context, c client.Client, componentGroup *v1beta2.ComponentGroup, snapshot *oldapplicationapiv1alpha1.Snapshot, shouldRelease bool) (*[]releasev1alpha1.ReleasePlan, error) {
+func (l *loader) GetAutoReleasePlansForComponentGroup(ctx context.Context, c client.Client, componentGroup *konfluxv1beta2.ComponentGroup, snapshot *oldapplicationapiv1alpha1.Snapshot, shouldRelease bool) (*[]releasev1alpha1.ReleasePlan, error) {
 	allReleasePlans := &releasev1alpha1.ReleasePlanList{}
 	filteredReleasePlans := &releasev1alpha1.ReleasePlanList{}
 
@@ -601,15 +571,105 @@ func (l *loader) GetAutoReleasePlansForComponentGroup(ctx context.Context, c cli
 	return &filteredReleasePlans.Items, nil
 }
 
-// GetScenario returns integration test scenario requested by name and namespace
+// GetScenario returns the IntegrationTestScenario requested by name and namespace.
+// PipelineRuns and Snapshots store the scenario name without an apiGroup, so this
+// tries konflux-ci.dev first and falls back to appstudio.redhat.com. When both
+// names exist in one namespace, the konflux-ci.dev object is returned.
+// The appstudio GET also detects that pair. Its failure does not discard a
+// konflux-ci.dev scenario that was already fetched.
+// The returned value uses the appstudio Go type so existing callers keep working.
+// TypeMeta keeps the source apiGroup, so StyleOf still treats a konflux-ci.dev
+// scenario as the new metadata style. Callers must not client.Update that
+// object: the scheme maps this Go type to appstudio.redhat.com.
 func (l *loader) GetScenario(ctx context.Context, c client.Client, name, namespace string) (*integrationv1beta2.IntegrationTestScenario, error) {
-	scenario := &integrationv1beta2.IntegrationTestScenario{}
-	return scenario, toolkit.GetObject(name, namespace, c, ctx, scenario)
+	logger := logf.FromContext(ctx)
+
+	konfluxScenario := &konfluxv1beta2.IntegrationTestScenario{}
+	konfluxErr := toolkit.GetObject(name, namespace, c, ctx, konfluxScenario)
+	if konfluxErr != nil && !k8serrors.IsNotFound(konfluxErr) && !k8serrors.IsForbidden(konfluxErr) {
+		return nil, konfluxErr
+	}
+	if k8serrors.IsForbidden(konfluxErr) {
+		logger.Info("RBAC does not permit GET on konflux-ci.dev IntegrationTestScenario; falling back to appstudio.redhat.com", "namespace", namespace, "scenario", name)
+	}
+
+	appstudioScenario := &integrationv1beta2.IntegrationTestScenario{}
+	appstudioErr := toolkit.GetObject(name, namespace, c, ctx, appstudioScenario)
+	if konfluxErr == nil {
+		if appstudioErr == nil {
+			logger.Info("Found IntegrationTestScenario in both konflux-ci.dev and appstudio.redhat.com apiGroups. Defaulting to konflux-ci.dev", "namespace", namespace, "scenario", name)
+		}
+		projected := projectKonfluxScenario(*konfluxScenario)
+		return &projected, nil
+	}
+	if appstudioErr != nil && !k8serrors.IsNotFound(appstudioErr) {
+		return nil, appstudioErr
+	}
+	if appstudioErr == nil {
+		return appstudioScenario, nil
+	}
+	logger.Info("IntegrationTestScenario does not exist in apiGroup konflux-ci.dev or appstudio.redhat.com", "namespace", namespace, "name", name)
+	return nil, k8serrors.NewNotFound(schema.GroupResource{Group: konfluxv1beta2.GroupVersion.Group, Resource: "integrationtestscenarios"}, name)
+}
+
+// listScenariosByField lists IntegrationTestScenarios from both apiGroups.
+// A name that exists in both groups contributes the konflux-ci.dev object once.
+func (l *loader) listScenariosByField(ctx context.Context, c client.Client, namespace, field, value string) ([]integrationv1beta2.IntegrationTestScenario, error) {
+	opts := &client.ListOptions{
+		Namespace:     namespace,
+		FieldSelector: fields.OneTermEqualSelector(field, value),
+	}
+
+	appstudioList := &integrationv1beta2.IntegrationTestScenarioList{}
+	if err := c.List(ctx, appstudioList, opts); err != nil {
+		return nil, err
+	}
+	konfluxList := &konfluxv1beta2.IntegrationTestScenarioList{}
+	if err := c.List(ctx, konfluxList, opts); err != nil {
+		return nil, err
+	}
+	return mergeScenarios(appstudioList.Items, konfluxList.Items), nil
+}
+
+// mergeScenarios keeps appstudio order, replaces same-name entries with the
+// konflux-ci.dev object, and appends konflux-only names.
+func mergeScenarios(appstudio []integrationv1beta2.IntegrationTestScenario, konflux []konfluxv1beta2.IntegrationTestScenario) []integrationv1beta2.IntegrationTestScenario {
+	merged := make([]integrationv1beta2.IntegrationTestScenario, 0, len(appstudio)+len(konflux))
+	index := make(map[string]int, len(appstudio)+len(konflux))
+	for _, scenario := range appstudio {
+		index[scenario.Name] = len(merged)
+		merged = append(merged, scenario)
+	}
+	for _, scenario := range konflux {
+		projected := projectKonfluxScenario(scenario)
+		if i, ok := index[scenario.Name]; ok {
+			merged[i] = projected
+			continue
+		}
+		index[scenario.Name] = len(merged)
+		merged = append(merged, projected)
+	}
+	return merged
+}
+
+// projectKonfluxScenario copies a konflux-ci.dev scenario into the appstudio Go
+// type and preserves the konflux apiGroup on TypeMeta.
+func projectKonfluxScenario(in konfluxv1beta2.IntegrationTestScenario) integrationv1beta2.IntegrationTestScenario {
+	out := integrationv1beta2.IntegrationTestScenario{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: konfluxv1beta2.GroupVersion.String(),
+			Kind:       "IntegrationTestScenario",
+		},
+		ObjectMeta: *in.ObjectMeta.DeepCopy(),
+		Spec:       *in.Spec.DeepCopy(),
+		Status:     *in.Status.DeepCopy(),
+	}
+	return out
 }
 
 // GetComponentGroup returns ComponentGroup requested by name and namespace
-func (l *loader) GetComponentGroup(ctx context.Context, c client.Client, name, namespace string) (*v1beta2.ComponentGroup, error) {
-	componentGroup := &v1beta2.ComponentGroup{}
+func (l *loader) GetComponentGroup(ctx context.Context, c client.Client, name, namespace string) (*konfluxv1beta2.ComponentGroup, error) {
+	componentGroup := &konfluxv1beta2.ComponentGroup{}
 	return componentGroup, toolkit.GetObject(name, namespace, c, ctx, componentGroup)
 }
 
@@ -1074,13 +1134,13 @@ func (l *loader) GetPRComponentSnapshotsForComponentApplication(ctx context.Cont
 }
 
 // Gets all of the ComponentGroups that contain the ComponentGroup
-func (l *loader) GetComponentGroupsContainingComponentGroup(ctx context.Context, c client.Client, childComponentGroup *v1beta2.ComponentGroup) ([]v1beta2.ComponentGroup, error) {
+func (l *loader) GetComponentGroupsContainingComponentGroup(ctx context.Context, c client.Client, childComponentGroup *konfluxv1beta2.ComponentGroup) ([]konfluxv1beta2.ComponentGroup, error) {
 	allComponentGroups, err := l.GetAllComponentGroupsInNamespace(ctx, c, childComponentGroup.Namespace)
 	if err != nil {
 		return nil, err
 	}
 
-	var parentComponentGroups []v1beta2.ComponentGroup
+	var parentComponentGroups []konfluxv1beta2.ComponentGroup
 	for _, componentGroup := range allComponentGroups {
 		if componentGroup.Name == childComponentGroup.Name {
 			continue
@@ -1096,8 +1156,8 @@ func (l *loader) GetComponentGroupsContainingComponentGroup(ctx context.Context,
 	return parentComponentGroups, nil
 }
 
-func (l *loader) GetAllComponentGroupsInNamespace(ctx context.Context, c client.Client, namespace string) ([]v1beta2.ComponentGroup, error) {
-	componentGroupList := &v1beta2.ComponentGroupList{}
+func (l *loader) GetAllComponentGroupsInNamespace(ctx context.Context, c client.Client, namespace string) ([]konfluxv1beta2.ComponentGroup, error) {
+	componentGroupList := &konfluxv1beta2.ComponentGroupList{}
 
 	// Kubernetes FieldSelector cannot filter by "spec.components contains item where name=X and componentBranch.name=Y"
 	// (only top-level or CRD selectableFields are supported, not array containment). List all in namespace and filter in Go.
@@ -1110,11 +1170,11 @@ func (l *loader) GetAllComponentGroupsInNamespace(ctx context.Context, c client.
 }
 
 // GetNudgeConfigForNamespace returns the NudgeConfig singleton from the given namespace.
-func (l *loader) GetNudgeConfigForNamespace(ctx context.Context, c client.Client, namespace string) (*v1beta2.NudgeConfig, error) {
-	nudgeConfig := &v1beta2.NudgeConfig{}
+func (l *loader) GetNudgeConfigForNamespace(ctx context.Context, c client.Client, namespace string) (*konfluxv1beta2.NudgeConfig, error) {
+	nudgeConfig := &konfluxv1beta2.NudgeConfig{}
 	err := c.Get(ctx, types.NamespacedName{
 		Namespace: namespace,
-		Name:      v1beta2.NudgeConfigSingletonName,
+		Name:      konfluxv1beta2.NudgeConfigSingletonName,
 	}, nudgeConfig)
 	if err != nil {
 		return nil, err
@@ -1122,9 +1182,9 @@ func (l *loader) GetNudgeConfigForNamespace(ctx context.Context, c client.Client
 	return nudgeConfig, nil
 }
 
-func (l *loader) GetNestedComponentGroupsForComponentGroup(ctx context.Context, c client.Client, componentGroup *v1beta2.ComponentGroup) ([]v1beta2.ComponentGroup, error) {
+func (l *loader) GetNestedComponentGroupsForComponentGroup(ctx context.Context, c client.Client, componentGroup *konfluxv1beta2.ComponentGroup) ([]konfluxv1beta2.ComponentGroup, error) {
 	namespace := componentGroup.Namespace
-	var nestedComponentGroups []v1beta2.ComponentGroup
+	var nestedComponentGroups []konfluxv1beta2.ComponentGroup
 	for _, component := range componentGroup.Spec.Components {
 		if strings.EqualFold(component.Kind, "componentgroup") {
 			nestedComponentGroup, err := l.GetComponentGroup(ctx, c, component.Name, namespace)
