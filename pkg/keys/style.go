@@ -127,6 +127,21 @@ func StyleOf(obj metav1.Object) Style {
 	return StyleOld
 }
 
+// StyleOfPair reports the style selected by pair on obj. The new key wins when
+// both keys are present; a missing pair defaults to the old style.
+func StyleOfPair(obj metav1.Object, pair Pair) Style {
+	if obj == nil || pair.New == "" {
+		return StyleOld
+	}
+	if _, found := obj.GetLabels()[pair.New]; found {
+		return StyleNew
+	}
+	if _, found := obj.GetAnnotations()[pair.New]; found {
+		return StyleNew
+	}
+	return StyleOld
+}
+
 // PairForKey returns the owned pair for key when key is one of its names.
 func PairForKey(key string) (Pair, bool) {
 	switch key {

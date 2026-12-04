@@ -984,6 +984,62 @@ var _ = Describe("Loader", Ordered, func() {
 		Expect(*plans).To(HaveLen(2))
 	})
 
+	When("ReleasePlan labels use both styles", func() {
+		It("should prefer the new auto-release label", func() {
+			plan := &releasev1alpha1.ReleasePlan{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "component-group-both-style-release-plan",
+					Namespace: hasComponentGroup1.Namespace,
+					Labels: map[string]string{
+						keys.AutoRelease().Old: "false",
+						keys.AutoRelease().New: "true",
+					},
+				},
+				Spec: releasev1alpha1.ReleasePlanSpec{
+					ComponentGroup: hasComponentGroup1.Name,
+					Target:         "default",
+				},
+			}
+			createReleasePlan(plan)
+			DeferCleanup(func() { deleteReleasePlan(plan) })
+
+			plans, err := loader.GetAutoReleasePlansForComponentGroup(ctx, k8sClient, hasComponentGroup1, hasSnapshot, true)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(*plans).To(ContainElement(gstruct.MatchFields(gstruct.IgnoreExtras, gstruct.Fields{
+				"ObjectMeta": gstruct.MatchFields(gstruct.IgnoreExtras, gstruct.Fields{
+					"Name": Equal(plan.Name),
+				}),
+			})))
+		})
+
+		It("should exclude the plan when the preferred new auto-release label is false", func() {
+			plan := &releasev1alpha1.ReleasePlan{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "component-group-both-style-disabled-release-plan",
+					Namespace: hasComponentGroup1.Namespace,
+					Labels: map[string]string{
+						keys.AutoRelease().Old: "true",
+						keys.AutoRelease().New: "false",
+					},
+				},
+				Spec: releasev1alpha1.ReleasePlanSpec{
+					ComponentGroup: hasComponentGroup1.Name,
+					Target:         "default",
+				},
+			}
+			createReleasePlan(plan)
+			DeferCleanup(func() { deleteReleasePlan(plan) })
+
+			plans, err := loader.GetAutoReleasePlansForComponentGroup(ctx, k8sClient, hasComponentGroup1, hasSnapshot, true)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(*plans).NotTo(ContainElement(gstruct.MatchFields(gstruct.IgnoreExtras, gstruct.Fields{
+				"ObjectMeta": gstruct.MatchFields(gstruct.IgnoreExtras, gstruct.Fields{
+					"Name": Equal(plan.Name),
+				}),
+			})))
+		})
+	})
+
 	It("lists snapshots for a pull request using either metadata style", func() {
 		object := metav1.ObjectMeta{Namespace: hasSnapshot.Namespace}
 		all, err := loader.GetAllSnapshotsForPR(ctx, k8sClient, object, hasComp.Name, "1")

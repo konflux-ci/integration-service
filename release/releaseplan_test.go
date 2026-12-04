@@ -21,6 +21,7 @@ import (
 
 	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
 	"github.com/konflux-ci/integration-service/gitops"
+	"github.com/konflux-ci/integration-service/pkg/keys"
 	integrationservicerelease "github.com/konflux-ci/integration-service/release"
 	releasev1alpha1 "github.com/konflux-ci/release-service/api/v1alpha1"
 	releasemetadata "github.com/konflux-ci/release-service/metadata"
@@ -97,6 +98,52 @@ var _ = Describe("Release functions for managing Releases", Ordered, func() {
 		createdRelease := integrationservicerelease.NewReleaseForReleasePlan(ctx, releasePlan, hasSnapshot)
 		Expect(createdRelease.Spec.ReleasePlan).To(Equal(releasePlan.Name))
 		Expect(createdRelease.GetLabels()[releasemetadata.AutomatedLabel]).To(Equal("true"))
+	})
+
+	When("the originating metadata style is selected", func() {
+		It("should keep the new Snapshot style when the ReleasePlan is old style", func() {
+			newStyleSnapshot := hasSnapshot.DeepCopy()
+			newStyleSnapshot.Labels = map[string]string{keys.Test("style").New: "new"}
+			oldStylePlan := releasePlan.DeepCopy()
+			oldStylePlan.Labels = map[string]string{keys.AutoRelease().Old: "true"}
+
+			createdRelease := integrationservicerelease.NewReleaseForReleasePlan(ctx, oldStylePlan, newStyleSnapshot)
+
+			Expect(createdRelease.Labels).To(HaveKeyWithValue(keys.PrefixReleaseNew+"/automated", "true"))
+			Expect(createdRelease.Labels).NotTo(HaveKey(keys.PrefixRelease + "/automated"))
+		})
+
+		It("should keep the old Snapshot style when the ReleasePlan is new style", func() {
+			oldStyleSnapshot := hasSnapshot.DeepCopy()
+			newStylePlan := releasePlan.DeepCopy()
+			newStylePlan.Labels = map[string]string{keys.AutoRelease().New: "true"}
+
+			createdRelease := integrationservicerelease.NewReleaseForReleasePlan(ctx, newStylePlan, oldStyleSnapshot)
+
+			Expect(createdRelease.Labels).To(HaveKeyWithValue(keys.PrefixRelease+"/automated", "true"))
+			Expect(createdRelease.Labels).NotTo(HaveKey(keys.PrefixReleaseNew + "/automated"))
+		})
+
+		It("should prefer the new Snapshot style when both styles are present on the source", func() {
+			bothStyleSnapshot := hasSnapshot.DeepCopy()
+			bothStyleSnapshot.Labels = map[string]string{
+				keys.Test("style").Old: "old",
+				keys.Test("style").New: "new",
+			}
+
+			createdRelease := integrationservicerelease.NewReleaseForReleasePlan(ctx, releasePlan, bothStyleSnapshot)
+
+			Expect(createdRelease.Labels).To(HaveKeyWithValue(keys.PrefixReleaseNew+"/automated", "true"))
+			Expect(createdRelease.Labels).NotTo(HaveKey(keys.PrefixRelease + "/automated"))
+		})
+
+		It("should write only the selected style", func() {
+			oldStylePlan := releasePlan.DeepCopy()
+			oldStylePlan.Labels = map[string]string{keys.AutoRelease().Old: "true"}
+			oldStyleRelease := integrationservicerelease.NewReleaseForReleasePlan(ctx, oldStylePlan, hasSnapshot)
+			Expect(oldStyleRelease.Labels).To(HaveKeyWithValue(keys.PrefixRelease+"/automated", "true"))
+			Expect(oldStyleRelease.Labels).NotTo(HaveKey(keys.PrefixReleaseNew + "/automated"))
+		})
 	})
 
 	It("ensures that due to missing SHA annotation in Snapshot, Release name doesnt contain SHA in it", func() {
