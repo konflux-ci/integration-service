@@ -349,36 +349,20 @@ func (l *loader) GetSnapshotFromPipelineRun(ctx context.Context, c client.Client
 
 // GetAllIntegrationTestScenariosForApplication returns all IntegrationTestScenarios used by the application being processed.
 func (l *loader) GetAllIntegrationTestScenariosForApplication(ctx context.Context, c client.Client, application *oldapplicationapiv1alpha1.Application) (*[]integrationv1beta2.IntegrationTestScenario, error) {
-	integrationList := &integrationv1beta2.IntegrationTestScenarioList{}
-
-	opts := &client.ListOptions{
-		Namespace:     application.Namespace,
-		FieldSelector: fields.OneTermEqualSelector("spec.application", application.Name),
-	}
-
-	err := c.List(ctx, integrationList, opts)
+	scenarios, err := l.listScenariosByField(ctx, c, application.Namespace, "spec.application", application.Name)
 	if err != nil {
 		return nil, err
 	}
-
-	return &integrationList.Items, nil
+	return &scenarios, nil
 }
 
 // GetAllIntegrationTestScenariosForComponentGroup returns all IntegrationTestScenarios used by a single ComponentGroup
 func (l *loader) GetAllIntegrationTestScenariosForComponentGroup(ctx context.Context, c client.Client, componentGroup *v1beta2.ComponentGroup) (*[]integrationv1beta2.IntegrationTestScenario, error) {
-	integrationList := &integrationv1beta2.IntegrationTestScenarioList{}
-
-	opts := &client.ListOptions{
-		Namespace:     componentGroup.Namespace,
-		FieldSelector: fields.OneTermEqualSelector("spec.componentGroup", componentGroup.Name),
-	}
-
-	err := c.List(ctx, integrationList, opts)
+	scenarios, err := l.listScenariosByField(ctx, c, componentGroup.Namespace, "spec.componentGroup", componentGroup.Name)
 	if err != nil {
 		return nil, err
 	}
-
-	return &integrationList.Items, nil
+	return &scenarios, nil
 }
 
 // GetAllIntegrationTestScenariosForComponentGroup returns all IntegrationTestScenarios used by all ComponentGroups in the list. No deduplication is required since an ITS can only belong to one ComponentGroup
@@ -401,19 +385,12 @@ func (l *loader) GetAllIntegrationTestScenariosForComponentGroups(ctx context.Co
 // label not set to true or if it is missing the label entirely, and have the correct context for the defined snapshot.
 // TODO: delete when we remove old application-specific code
 func (l *loader) GetRequiredIntegrationTestScenariosForSnapshotApplication(ctx context.Context, c client.Client, application *oldapplicationapiv1alpha1.Application, snapshot *oldapplicationapiv1alpha1.Snapshot) (*[]integrationv1beta2.IntegrationTestScenario, error) {
-	integrationList := &integrationv1beta2.IntegrationTestScenarioList{}
-
-	opts := &client.ListOptions{
-		Namespace:     application.Namespace,
-		FieldSelector: fields.OneTermEqualSelector("spec.application", application.Name),
-	}
-
-	err := c.List(ctx, integrationList, opts)
+	scenarios, err := l.listScenariosByField(ctx, c, application.Namespace, "spec.application", application.Name)
 	if err != nil {
 		return nil, err
 	}
 
-	requiredScenarios := filterRequiredIntegrationTestScenarios(integrationList.Items)
+	requiredScenarios := filterRequiredIntegrationTestScenarios(scenarios)
 	integrationTestScenarios := gitops.FilterIntegrationTestScenariosWithContext(&requiredScenarios, snapshot)
 	return integrationTestScenarios, nil
 }
@@ -429,19 +406,12 @@ func (l *loader) GetComponentGroupFromSnapshot(ctx context.Context, c client.Cli
 // An IntegrationTestScenario will only be returned if it has the test.appstudio.openshift.io/optional
 // label not set to true or if it is missing the label entirely, and has the correct context for the defined snapshot.
 func (l *loader) GetRequiredIntegrationTestScenariosForSnapshot(ctx context.Context, c client.Client, componentGroup *v1beta2.ComponentGroup, snapshot *oldapplicationapiv1alpha1.Snapshot) (*[]integrationv1beta2.IntegrationTestScenario, error) {
-	integrationList := &integrationv1beta2.IntegrationTestScenarioList{}
-
-	opts := &client.ListOptions{
-		Namespace:     componentGroup.Namespace,
-		FieldSelector: fields.OneTermEqualSelector("spec.componentGroup", componentGroup.Name),
-	}
-
-	err := c.List(ctx, integrationList, opts)
+	scenarios, err := l.listScenariosByField(ctx, c, componentGroup.Namespace, "spec.componentGroup", componentGroup.Name)
 	if err != nil {
 		return nil, err
 	}
 
-	requiredScenarios := filterRequiredIntegrationTestScenarios(integrationList.Items)
+	requiredScenarios := filterRequiredIntegrationTestScenarios(scenarios)
 	integrationTestScenarios := gitops.FilterIntegrationTestScenariosWithContext(&requiredScenarios, snapshot)
 	return integrationTestScenarios, nil
 }
@@ -585,10 +555,100 @@ func (l *loader) GetAutoReleasePlansForComponentGroup(ctx context.Context, c cli
 	return &filteredReleasePlans.Items, nil
 }
 
-// GetScenario returns integration test scenario requested by name and namespace
+// GetScenario returns the IntegrationTestScenario requested by name and namespace.
+// PipelineRuns and Snapshots store the scenario name without an apiGroup, so this
+// tries konflux-ci.dev first and falls back to appstudio.redhat.com. When both
+// names exist in one namespace, the konflux-ci.dev object is returned.
+// The appstudio GET also detects that pair. Its failure does not discard a
+// konflux-ci.dev scenario that was already fetched.
+// The returned value uses the appstudio Go type so existing callers keep working.
+// TypeMeta keeps the source apiGroup, so StyleOf still treats a konflux-ci.dev
+// scenario as the new metadata style. Callers must not client.Update that
+// object: the scheme maps this Go type to appstudio.redhat.com.
 func (l *loader) GetScenario(ctx context.Context, c client.Client, name, namespace string) (*integrationv1beta2.IntegrationTestScenario, error) {
-	scenario := &integrationv1beta2.IntegrationTestScenario{}
-	return scenario, toolkit.GetObject(name, namespace, c, ctx, scenario)
+	logger := logf.FromContext(ctx)
+
+	konfluxScenario := &v1beta2.IntegrationTestScenario{}
+	konfluxErr := toolkit.GetObject(name, namespace, c, ctx, konfluxScenario)
+	if konfluxErr != nil && !k8serrors.IsNotFound(konfluxErr) && !k8serrors.IsForbidden(konfluxErr) {
+		return nil, konfluxErr
+	}
+	if k8serrors.IsForbidden(konfluxErr) {
+		logger.Info("RBAC does not permit GET on konflux-ci.dev IntegrationTestScenario; falling back to appstudio.redhat.com", "namespace", namespace, "scenario", name)
+	}
+
+	appstudioScenario := &integrationv1beta2.IntegrationTestScenario{}
+	appstudioErr := toolkit.GetObject(name, namespace, c, ctx, appstudioScenario)
+	if konfluxErr == nil {
+		if appstudioErr == nil {
+			logger.Info("Found IntegrationTestScenario in both konflux-ci.dev and appstudio.redhat.com apiGroups. Defaulting to konflux-ci.dev", "namespace", namespace, "scenario", name)
+		}
+		projected := projectKonfluxScenario(*konfluxScenario)
+		return &projected, nil
+	}
+	if appstudioErr != nil && !k8serrors.IsNotFound(appstudioErr) {
+		return nil, appstudioErr
+	}
+	if appstudioErr == nil {
+		return appstudioScenario, nil
+	}
+	logger.Info("IntegrationTestScenario does not exist in apiGroup konflux-ci.dev or appstudio.redhat.com", "namespace", namespace, "name", name)
+	return nil, k8serrors.NewNotFound(schema.GroupResource{Group: v1beta2.GroupVersion.Group, Resource: "integrationtestscenarios"}, name)
+}
+
+// listScenariosByField lists IntegrationTestScenarios from both apiGroups.
+// A name that exists in both groups contributes the konflux-ci.dev object once.
+func (l *loader) listScenariosByField(ctx context.Context, c client.Client, namespace, field, value string) ([]integrationv1beta2.IntegrationTestScenario, error) {
+	opts := &client.ListOptions{
+		Namespace:     namespace,
+		FieldSelector: fields.OneTermEqualSelector(field, value),
+	}
+
+	appstudioList := &integrationv1beta2.IntegrationTestScenarioList{}
+	if err := c.List(ctx, appstudioList, opts); err != nil {
+		return nil, err
+	}
+	konfluxList := &v1beta2.IntegrationTestScenarioList{}
+	if err := c.List(ctx, konfluxList, opts); err != nil {
+		return nil, err
+	}
+	return mergeScenarios(appstudioList.Items, konfluxList.Items), nil
+}
+
+// mergeScenarios keeps appstudio order, replaces same-name entries with the
+// konflux-ci.dev object, and appends konflux-only names.
+func mergeScenarios(appstudio []integrationv1beta2.IntegrationTestScenario, konflux []v1beta2.IntegrationTestScenario) []integrationv1beta2.IntegrationTestScenario {
+	merged := make([]integrationv1beta2.IntegrationTestScenario, 0, len(appstudio)+len(konflux))
+	index := make(map[string]int, len(appstudio)+len(konflux))
+	for _, scenario := range appstudio {
+		index[scenario.Name] = len(merged)
+		merged = append(merged, scenario)
+	}
+	for _, scenario := range konflux {
+		projected := projectKonfluxScenario(scenario)
+		if i, ok := index[scenario.Name]; ok {
+			merged[i] = projected
+			continue
+		}
+		index[scenario.Name] = len(merged)
+		merged = append(merged, projected)
+	}
+	return merged
+}
+
+// projectKonfluxScenario copies a konflux-ci.dev scenario into the appstudio Go
+// type and preserves the konflux apiGroup on TypeMeta.
+func projectKonfluxScenario(in v1beta2.IntegrationTestScenario) integrationv1beta2.IntegrationTestScenario {
+	out := integrationv1beta2.IntegrationTestScenario{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: v1beta2.GroupVersion.String(),
+			Kind:       "IntegrationTestScenario",
+		},
+		ObjectMeta: *in.ObjectMeta.DeepCopy(),
+		Spec:       *in.Spec.DeepCopy(),
+		Status:     *in.Status.DeepCopy(),
+	}
+	return out
 }
 
 // GetComponentGroup returns ComponentGroup requested by name and namespace

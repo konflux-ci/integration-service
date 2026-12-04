@@ -1,0 +1,7 @@
+# This patch adds oneOf validation to ensure exactly one of application or componentGroup is specified.
+# The konflux-ci.dev CRD serves only v1beta2, so the schema is versions/0.
+- op: add
+  path: /spec/versions/0/schema/openAPIV3Schema/properties/spec/oneOf
+  value:
+    - required: ["application"]
+    - required: ["componentGroup"]

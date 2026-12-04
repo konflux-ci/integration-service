@@ -125,6 +125,7 @@ rules:
   - konflux-ci.dev
   resources:
   - componentgroups/status
+  - integrationtestscenarios/status
   - nudgeconfigs/status
   verbs:
   - get
@@ -137,6 +138,18 @@ rules:
   verbs:
   - get
   - list
+- apiGroups:
+  - konflux-ci.dev
+  resources:
+  - integrationtestscenarios
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
 - apiGroups:
   - pipelinesascode.tekton.dev
   resources:
