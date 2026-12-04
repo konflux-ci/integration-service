@@ -24,6 +24,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/konflux-ci/integration-service/e2e-tests/pkg/constants"
 	"github.com/konflux-ci/integration-service/gitops"
 	"github.com/konflux-ci/integration-service/helpers"
 	"github.com/konflux-ci/integration-service/pkg/tracing"
@@ -130,6 +131,12 @@ func PreparePipelineRunForPrebuiltUsage(plr *tektonv1.PipelineRun, namespace, pi
 	}
 	plr.Labels["appstudio.openshift.io/application"] = applicationName
 	plr.Labels["appstudio.openshift.io/component"] = componentName
+	// Point the PLR at the per-component build ServiceAccount that build-service creates for the
+	// dynamically named component (build-pipeline-<componentName>). The prebuilt OCI artifact bakes
+	// in the SA name from the original repo, which never matches the randomized component name used
+	// in e2e tests. Without this rewrite, nudge credential resolution looks up a non-existent SA and
+	// skips the nudge with a credentials-error.
+	plr.Spec.TaskRunTemplate.ServiceAccountName = constants.BuildPipelineServiceAccountPrefix + componentName
 	SetPipelineRunManagedByNoController(plr)
 	return status
 }

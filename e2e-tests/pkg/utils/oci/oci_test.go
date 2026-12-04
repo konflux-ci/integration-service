@@ -28,6 +28,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	"github.com/google/go-containerregistry/pkg/v1/types"
+	"github.com/konflux-ci/integration-service/e2e-tests/pkg/constants"
 	"github.com/konflux-ci/integration-service/gitops"
 	"github.com/konflux-ci/integration-service/helpers"
 	"github.com/konflux-ci/integration-service/pkg/tracing"
@@ -56,6 +57,7 @@ var _ = Describe("OCI Utilities", func() {
 			Expect(plr.Namespace).To(Equal("new-namespace"))
 			Expect(plr.Labels).To(HaveKeyWithValue("appstudio.openshift.io/application", "new-app"))
 			Expect(plr.Labels).To(HaveKeyWithValue("appstudio.openshift.io/component", "new-component"))
+			Expect(plr.Spec.TaskRunTemplate.ServiceAccountName).To(Equal(constants.BuildPipelineServiceAccountPrefix + "new-component"))
 			Expect(plr.Spec.ManagedBy).NotTo(BeNil())
 			Expect(*plr.Spec.ManagedBy).To(Equal(pipelineRunManagedByNoController))
 		})

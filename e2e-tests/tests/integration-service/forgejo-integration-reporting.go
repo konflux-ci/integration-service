@@ -11,11 +11,11 @@ import (
 	appstudioApi "github.com/konflux-ci/application-api/api/v1alpha1"
 	integrationv1beta2 "github.com/konflux-ci/integration-service/api/v1beta2"
 	"github.com/konflux-ci/integration-service/e2e-tests/pkg/clients/git"
-	"github.com/konflux-ci/integration-service/e2e-tests/pkg/clients/has"
 	"github.com/konflux-ci/integration-service/e2e-tests/pkg/constants"
 	"github.com/konflux-ci/integration-service/e2e-tests/pkg/framework"
 	"github.com/konflux-ci/integration-service/e2e-tests/pkg/utils"
 	"github.com/konflux-ci/integration-service/e2e-tests/pkg/utils/build"
+	"github.com/konflux-ci/integration-service/gitops"
 
 	ginkgo "github.com/onsi/ginkgo/v2"
 	gomega "github.com/onsi/gomega"
@@ -30,12 +30,11 @@ var _ = framework.IntegrationServiceSuiteDescribe("Forgejo Status Reporting of I
 
 	var mrID int
 	var mrSha, forgejoToken string
-	var snapshot *appstudioApi.Snapshot
+	var snapshot, snapshotPush *appstudioApi.Snapshot
 	var component *appstudioApi.Component
-	var buildPipelineRun, testPipelinerun *pipeline.PipelineRun
+	var buildPipelineRun, buildPipelineRunPush, testPipelinerun *pipeline.PipelineRun
 	var integrationTestScenarioPass *integrationv1beta2.IntegrationTestScenario
 	var applicationName, componentName, componentBaseBranchName, pacBranchName, testNamespace string
-	var mergeResultSha string
 
 	var gitClient git.Client
 	var forgejoGitClient *git.ForgejoClient
@@ -159,41 +158,25 @@ var _ = framework.IntegrationServiceSuiteDescribe("Forgejo Status Reporting of I
 					fmt.Sprintf("timed out waiting for PaC init PR (branch %s) to be created in %s", pacBranchName, reportingRepository))
 			})
 
-			ginkgo.It("triggers a Build PipelineRun", func() {
-				gomega.Eventually(func() error {
-					buildPipelineRun, err = f.AsKubeAdmin.HasController.GetComponentPipelineRun(componentName, applicationName, testNamespace, "")
-					if err != nil {
-						ginkgo.GinkgoWriter.Printf("Build PipelineRun has not been created yet for the component %s/%s\n", testNamespace, componentName)
-						return err
-					}
-					if !buildPipelineRun.HasStarted() {
-						return fmt.Errorf("build pipelinerun %s/%s hasn't started yet", buildPipelineRun.GetNamespace(), buildPipelineRun.GetName())
-					}
-					return nil
-				}, shortTimeout, constants.PipelineRunPollingInterval).Should(gomega.Succeed(), fmt.Sprintf("timed out when waiting for the build PipelineRun to start for the component %s/%s", testNamespace, componentName))
+			ginkgo.It("should have a related ephemeral PR created", func() {
+				gomega.Expect(mrID).NotTo(gomega.BeZero())
+				gomega.Expect(mrSha).ToNot(gomega.BeEmpty())
+				gomega.Expect(pacBranchName).ToNot(gomega.BeEmpty())
+			})
+
+			ginkgo.It("applies a pre-built pull request PipelineRun", func() {
+				buildPipelineRun, err = applyPrebuiltForgejoStatusReportingBuildPLR(f, testNamespace, applicationName, componentName, mrID, mrSha, pacBranchName, reportingRepoURL, reportingRepository, prebuiltBuildPLRSpec{})
+				gomega.Expect(err).NotTo(gomega.HaveOccurred(), "Failed to create Forgejo status-reporting pre-built PipelineRun")
 			})
 
 			ginkgo.It("does not contain an annotation with a Snapshot Name", func() {
 				gomega.Expect(buildPipelineRun.Annotations[snapshotAnnotation]).To(gomega.Equal(""))
 			})
 
-			ginkgo.It("should lead to build PipelineRun finishing successfully", func() {
-				gomega.Expect(f.AsKubeAdmin.HasController.WaitForComponentPipelineToBeFinished(component, "", "",
-					"", f.AsKubeAdmin.TektonController, &has.RetryOptions{Retries: 2, Always: true}, buildPipelineRun)).To(gomega.Succeed())
-			})
-
-			ginkgo.It("should have a related PaC init MR created", func() {
-				// mrID and mrSha are already set by BeforeAll; assert they were found.
-				gomega.Expect(mrID).NotTo(gomega.BeZero(),
-					fmt.Sprintf("PaC init MR (branch '%s') was not found in %s", pacBranchName, reportingRepository))
-
-				buildPipelineRun, err = f.AsKubeAdmin.HasController.GetComponentPipelineRun(componentName, applicationName, testNamespace, mrSha)
-				gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
-			})
-
 			ginkgo.It(fmt.Sprintf("the PipelineRun should eventually finish successfully for component %s", componentName), func() {
-				gomega.Expect(f.AsKubeAdmin.HasController.WaitForComponentPipelineToBeFinished(component, "", "", "",
-					f.AsKubeAdmin.TektonController, &has.RetryOptions{Retries: 2, Always: true}, nil)).To(gomega.Succeed())
+				str, err := f.AsKubeAdmin.IntegrationController.WaitForBuildPipelineToBeFinished(testNamespace, applicationName, component.Name, mrSha)
+				gomega.Expect(str).To(gomega.BeEmpty())
+				gomega.Expect(err).NotTo(gomega.HaveOccurred())
 			})
 		})
 
@@ -203,7 +186,7 @@ var _ = framework.IntegrationServiceSuiteDescribe("Forgejo Status Reporting of I
 			})
 
 			ginkgo.It("checks if the Snapshot is created", func() {
-				snapshot, err = f.AsKubeDeveloper.IntegrationController.WaitForSnapshotToGetCreated("", "", componentName, testNamespace)
+				snapshot, err = f.AsKubeDeveloper.IntegrationController.WaitForSnapshotToGetCreated("", buildPipelineRun.Name, componentName, testNamespace)
 				gomega.Expect(err).ToNot(gomega.HaveOccurred())
 			})
 
@@ -262,41 +245,24 @@ var _ = framework.IntegrationServiceSuiteDescribe("Forgejo Status Reporting of I
 					fmt.Sprintf("no MR comment found containing integration test result for PR #%d in project %s", mrID, reportingRepository))
 			})
 
-			ginkgo.It("merging the PR should be successful", func() {
-				var mergeResult *git.PullRequest
-				gomega.Eventually(func() error {
-					mergeResult, err = gitClient.MergePullRequest(reportingRepository, mrID)
-					return err
-				}, shortTimeout, constants.PipelineRunPollingInterval).ShouldNot(gomega.HaveOccurred(),
-					fmt.Sprintf("error when merging PaC merge request ID #%d in repo %s", mrID, reportingRepository))
-
-				mergeResultSha = mergeResult.MergeCommitSHA
-				if mergeResultSha == "" {
-					mergeResultSha = mergeResult.HeadSHA
-				}
-				ginkgo.GinkgoWriter.Printf("merged result sha: %s for MR #%d\n", mergeResultSha, mrID)
+			ginkgo.It("applies a pre-built push PipelineRun", func() {
+				buildPipelineRunPush, err = applyPrebuiltForgejoStatusReportingBuildPLR(f, testNamespace, applicationName, componentName, mrID, mrSha, componentDefaultBranch, reportingRepoURL, reportingRepository, prebuiltBuildPLRSpec{
+					EventType:  gitops.PipelineAsCodePushType,
+					TimeOffset: 2 * time.Minute,
+				})
+				gomega.Expect(err).NotTo(gomega.HaveOccurred(), "Failed to create Forgejo status-reporting pre-built push PipelineRun")
 			})
 
-			ginkgo.It("leads to triggering a push PipelineRun", func() {
-				gomega.Eventually(func() error {
-					pipelineRun, err := f.AsKubeAdmin.HasController.GetComponentPipelineRun(componentName, applicationName, testNamespace, mergeResultSha)
-					if err != nil {
-						ginkgo.GinkgoWriter.Printf("Push PipelineRun has not been created yet for the component %s/%s\n", testNamespace, componentName)
-						return err
-					}
-					if !pipelineRun.HasStarted() {
-						return fmt.Errorf("push pipelinerun %s/%s hasn't started yet", pipelineRun.GetNamespace(), pipelineRun.GetName())
-					}
-					return nil
-				}, shortTimeout, constants.PipelineRunPollingInterval).Should(gomega.Succeed(),
-					fmt.Sprintf("timed out when waiting for the push PipelineRun to start for the component %s/%s", testNamespace, componentName))
+			ginkgo.It("checks if the push Snapshot is created", func() {
+				snapshotPush, err = f.AsKubeDeveloper.IntegrationController.WaitForSnapshotToGetCreated("", buildPipelineRunPush.Name, componentName, testNamespace)
+				gomega.Expect(err).ToNot(gomega.HaveOccurred())
 			})
 		})
 
 		ginkgo.When("Run integration tests after Merged MR", func() {
 			ginkgo.It("should eventually complete successfully", func() {
-				gomega.Expect(f.AsKubeAdmin.IntegrationController.WaitForIntegrationPipelineToBeFinished(integrationTestScenarioPass, snapshot, testNamespace)).To(gomega.Succeed(),
-					fmt.Sprintf("Error when waiting for an integration pipelinerun for snapshot %s/%s to finish", testNamespace, snapshot.GetName()))
+				gomega.Expect(f.AsKubeAdmin.IntegrationController.WaitForIntegrationPipelineToBeFinished(integrationTestScenarioPass, snapshotPush, testNamespace)).To(gomega.Succeed(),
+					fmt.Sprintf("Error when waiting for an integration pipelinerun for snapshot %s/%s to finish", testNamespace, snapshotPush.GetName()))
 			})
 
 			ginkgo.It("eventually leads to the integration test PipelineRun's Pass status reported at MR commit status", func() {
@@ -307,3 +273,37 @@ var _ = framework.IntegrationServiceSuiteDescribe("Forgejo Status Reporting of I
 		})
 	})
 })
+
+func applyPrebuiltForgejoStatusReportingBuildPLR(f *framework.Framework, namespace, applicationName, componentName string, prNumber int, prHeadSha, sourceBranch, reportingRepoURL, reportingRepository string, spec prebuiltBuildPLRSpec) (*pipeline.PipelineRun, error) {
+	if spec.Image == "" {
+		spec.Image = prebuiltImageForStatusReporting
+	}
+	if spec.PullRequestNumber == 0 {
+		spec.PullRequestNumber = prNumber
+	}
+	if spec.SHA == "" {
+		spec.SHA = prHeadSha
+	}
+	if spec.SourceBranch == "" {
+		spec.SourceBranch = sourceBranch
+	}
+	if spec.TargetBranch == "" {
+		spec.TargetBranch = componentDefaultBranch
+	}
+	if spec.RepoName == "" {
+		_, repo, ok := strings.Cut(reportingRepository, "/")
+		if ok {
+			spec.RepoName = repo
+		}
+	}
+	if spec.RepoURL == "" {
+		spec.RepoURL = reportingRepoURL
+	}
+	if spec.SourceRepoOrg == "" {
+		spec.SourceRepoOrg = forgejoOrg
+	}
+	if spec.GitProvider == "" {
+		spec.GitProvider = gitops.PipelineAsCodeForgejoProviderType
+	}
+	return applyPrebuiltBuildPLR(f, namespace, applicationName, componentName, spec)
+}
