@@ -113,6 +113,10 @@ fmt: ## Run go fmt against code.
 vet: ## Run go vet against code.
 	go vet ./...
 
+.PHONY: e2e-vet
+e2e-vet: ## Verify e2e-tests compile.
+	go build -tags e2e ./e2e-tests/...
+
 .PHONY: download-crds
 download-crds: ## Vendoring doesn't fetch CRDs yaml files due pruning of dependencies, for testing we need to download full content of these modules with CRDs
 	# Ugly hack to download CRDs for tests, better solution is welcome
@@ -123,7 +127,7 @@ download-crds: ## Vendoring doesn't fetch CRDs yaml files due pruning of depende
 	go mod download github.com/openshift-pipelines/pipelines-as-code
 
 .PHONY: test
-test: manifests generate fmt vet envtest download-crds ## Run tests.
+test: manifests generate fmt vet e2e-vet envtest download-crds ## Run tests.
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" go test ./... -coverprofile cover.out
 
 .PHONY: codecov-estimate
