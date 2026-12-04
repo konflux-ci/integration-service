@@ -55,6 +55,7 @@ import (
 // added here without breaking external code.
 type ObjectLoader interface {
 	GetReleasesWithSnapshot(ctx context.Context, c client.Client, snapshot *oldapplicationapiv1alpha1.Snapshot) (*[]releasev1alpha1.Release, error)
+	GetReleasePlanAdmissions(ctx context.Context, c client.Client) (*[]releasev1alpha1.ReleasePlanAdmission, error)
 	GetAllApplicationComponents(ctx context.Context, c client.Client, application *oldapplicationapiv1alpha1.Application) (*[]oldapplicationapiv1alpha1.Component, error)
 	GetAllComponentsInNamespace(ctx context.Context, c client.Client, namespace string) (*[]oldapplicationapiv1alpha1.Component, error)
 	GetApplicationFromSnapshot(ctx context.Context, c client.Client, snapshot *oldapplicationapiv1alpha1.Snapshot) (*oldapplicationapiv1alpha1.Application, error)
@@ -151,6 +152,21 @@ func (l *loader) GetReleasesWithSnapshot(ctx context.Context, c client.Client, s
 	}
 
 	return &releases.Items, nil
+}
+
+// GetReleasePlanAdmissions returns all ReleasePlanAdmissions in the cluster.
+// Nudging needs the release repositories defined by ReleasePlanAdmissions across namespaces,
+// because they live in the release-service namespace while their spec.origin points at the tenant.
+// In the case the List operation fails, an error will be returned.
+func (l *loader) GetReleasePlanAdmissions(ctx context.Context, c client.Client) (*[]releasev1alpha1.ReleasePlanAdmission, error) {
+	releasePlanAdmissions := &releasev1alpha1.ReleasePlanAdmissionList{}
+
+	err := c.List(ctx, releasePlanAdmissions)
+	if err != nil {
+		return nil, err
+	}
+
+	return &releasePlanAdmissions.Items, nil
 }
 
 // GetAllApplicationComponents loads from the cluster all Components associated with the given Application.
