@@ -23,6 +23,7 @@ import (
 	"github.com/konflux-ci/integration-service/internal/controller/componentgroup"
 	"github.com/konflux-ci/integration-service/internal/controller/integrationpipeline"
 	"github.com/konflux-ci/integration-service/internal/controller/nudgeconfig"
+	appstudiocomponent "github.com/konflux-ci/integration-service/internal/controller/oldcomponent"
 	"github.com/konflux-ci/integration-service/internal/controller/scenario"
 	"github.com/konflux-ci/integration-service/internal/controller/snapshot"
 	"github.com/konflux-ci/integration-service/internal/controller/statusreport"
@@ -38,6 +39,7 @@ var setupFunctions = []func(manager.Manager, *logr.Logger) error{
 	scenario.SetupController,
 	statusreport.SetupController,
 	component.SetupController,
+	appstudiocomponent.SetupController,
 	componentgroup.SetupController,
 	nudgeconfig.SetupController,
 }
