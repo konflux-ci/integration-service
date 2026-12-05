@@ -436,7 +436,7 @@ github.com/klauspost/cpuid/v2
 ## explicit; go 1.19
 github.com/konflux-ci/application-api/api/konflux/v1alpha1
 github.com/konflux-ci/application-api/api/v1alpha1
-# github.com/konflux-ci/coverport/instrumentation/go v0.0.0-20251127115143-b5207b335f8b
+# github.com/konflux-ci/coverport/instrumentation/go v0.0.0-20261201141127-cb8a794b8f9b
 ## explicit; go 1.21
 github.com/konflux-ci/coverport/instrumentation/go
 # github.com/konflux-ci/image-controller v0.0.0-20241128141349-9986c9955e05
