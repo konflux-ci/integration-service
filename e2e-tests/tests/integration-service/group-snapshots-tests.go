@@ -149,7 +149,7 @@ var _ = framework.IntegrationServiceSuiteDescribe("Creation of group snapshots f
 			//Branch for creating pull request
 			multiComponentPRBranchName = fmt.Sprintf("%s-%s", "pr-branch", utils.GenerateRandomString(6))
 
-			integrationTestScenarioPass, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("", applicationName, testNamespace, gitURL, revision, pathInRepoPassPipelinerun, "pipelinerun", []string{})
+			integrationTestScenarioPass, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("", applicationName, testNamespace, gitURL, revision, pathInRepoPassPipelinerun, "pipelinerun", []string{}, nil)
 			gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
 		})
 
@@ -775,7 +775,17 @@ var _ = framework.IntegrationServiceSuiteDescribe("Creation of group snapshots f
 				}
 			})
 			ginkgo.It("should run the integration PipelineRun of the group snapshot as the shared runner ServiceAccount", func() {
-				groupPipelineRun, err := f.AsKubeDeveloper.IntegrationController.WaitForIntegrationPipelineToGetStarted(integrationTestScenarioPass.Name, groupSnapshots.Items[0].Name, testNamespace)
+				// Items order is not stable, so select the group Snapshot for this pull request by its pr-group annotation.
+				var groupSnapshotNames []string
+				for _, snapshot := range groupSnapshots.Items {
+					prGroup, found := gitops.AnnotationValue(&snapshot, groupSnapshotAnnotation)
+					if found && prGroup == multiComponentPRBranchName {
+						groupSnapshotNames = append(groupSnapshotNames, snapshot.Name)
+					}
+				}
+				gomega.Expect(groupSnapshotNames).To(gomega.HaveLen(1), "expected one group snapshot for PR group %s", multiComponentPRBranchName)
+
+				groupPipelineRun, err := f.AsKubeDeveloper.IntegrationController.WaitForIntegrationPipelineToGetStarted(integrationTestScenarioPass.Name, groupSnapshotNames[0], testNamespace)
 				gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
 				gomega.Expect(groupPipelineRun.Spec.TaskRunTemplate.ServiceAccountName).To(gomega.Equal(tektonconsts.DefaultIntegrationPipelineServiceAccount))
 				gomega.Expect(groupPipelineRun.Annotations).NotTo(gomega.HaveKey(tektonconsts.ServiceAccountFallbackAnnotation))
@@ -913,7 +923,7 @@ var _ = framework.IntegrationServiceSuiteDescribe("Creation of group snapshots f
 
 		ginkgo.When("IntegrationTestScenario reference to task as pipelinerun resolution", func() {
 			ginkgo.BeforeAll(func() {
-				invalidIntegrationTestScenario, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("", applicationName, testNamespace, gitURL, revision, pathInRepoPass, "pipelinerun", []string{"application"})
+				invalidIntegrationTestScenario, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("", applicationName, testNamespace, gitURL, revision, pathInRepoPass, "pipelinerun", []string{"application"}, nil)
 				gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
 			})
 
