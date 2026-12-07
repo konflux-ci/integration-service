@@ -33,7 +33,9 @@ func (i *IntegrationController) createScenarioWithRetry(integrationTestScenario 
 }
 
 // CreateIntegrationTestScenario creates beta1 version integrationTestScenario.
-func (i *IntegrationController) CreateIntegrationTestScenario(itsName, applicationName, namespace, gitURL, revision, pathInRepo, kind string, contexts []string) (*integrationv1beta2.IntegrationTestScenario, error) {
+// annotations are set on the object before it is created, so a controller that writes
+// status immediately after create does not race an update that opts the scenario in.
+func (i *IntegrationController) CreateIntegrationTestScenario(itsName, applicationName, namespace, gitURL, revision, pathInRepo, kind string, contexts []string, annotations map[string]string) (*integrationv1beta2.IntegrationTestScenario, error) {
 	if itsName == "" {
 		itsName = "integration-test-" + utils.GenerateRandomString(4)
 	}
@@ -55,9 +57,10 @@ func (i *IntegrationController) CreateIntegrationTestScenario(itsName, applicati
 
 	integrationTestScenario := &integrationv1beta2.IntegrationTestScenario{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      itsName,
-			Namespace: namespace,
-			Labels:    constants.IntegrationTestScenarioDefaultLabels,
+			Name:        itsName,
+			Namespace:   namespace,
+			Labels:      constants.IntegrationTestScenarioDefaultLabels,
+			Annotations: annotations,
 		},
 		Spec: integrationv1beta2.IntegrationTestScenarioSpec{
 			Application: applicationName,
