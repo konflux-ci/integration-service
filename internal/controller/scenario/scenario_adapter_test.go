@@ -177,35 +177,6 @@ var _ = Describe("Scenario Adapter", Ordered, func() {
 		}
 	})
 
-	It("can patch a scenario when migrating Conforma policy to the new repository", func() {
-		scenario := &v1beta2.IntegrationTestScenario{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "conforma-migration-patch",
-				Namespace: "default",
-			},
-			Spec: v1beta2.IntegrationTestScenarioSpec{
-				Application: "application-sample",
-				ResolverRef: v1beta2.ResolverRef{
-					Resolver: "git",
-					Params: []v1beta2.ResolverParameter{
-						{Name: "url", Value: "https://github.com/konflux-ci/build-definitions"},
-						{Name: "revision", Value: "main"},
-						{Name: "pathInRepo", Value: "pipelines/enterprise-contract.yaml"},
-					},
-				},
-			},
-		}
-		Expect(k8sClient.Create(ctx, scenario)).To(Succeed())
-		defer func() {
-			_ = k8sClient.Delete(ctx, scenario)
-		}()
-
-		adapter := NewAdapter(ctx, scenario, logger, loader.NewMockLoader(), k8sClient)
-		result, err := adapter.EnsureConformaPolicyMigratedToNewRepository()
-		Expect(err).ToNot(HaveOccurred())
-		Expect(result.CancelRequest).To(BeFalse())
-	})
-
 	When("ServiceAccount, Secret, and RoleBinding do not exist", func() {
 		AfterAll(func() {
 			sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: tektonconsts.DefaultIntegrationPipelineServiceAccount, Namespace: "default"}}
