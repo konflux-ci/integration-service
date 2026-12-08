@@ -447,16 +447,16 @@ var _ = Describe("Pipeline Adapter", Ordered, func() {
 					"pipelinesascode.tekton.dev/event-type":    "pull_request",
 					"pipelinesascode.tekton.dev/pull-request":  "1",
 					customLabel: "custom-label",
+					tektonconsts.PipelineRunComponentVersionLabel: "v1",
 				},
 				Annotations: map[string]string{
-					"appstudio.redhat.com/updateComponentOnSuccess":    "false",
-					"pipelinesascode.tekton.dev/on-target-branch":      "[main,master]",
-					"build.appstudio.openshift.io/repo":                "https://github.com/devfile-samples/devfile-sample-go-basic?rev=c713067b0e65fb3de50d1f7c457eb51c2ab0dbb0",
-					"foo":                                              "bar",
-					"chains.tekton.dev/signed":                         "true",
-					"pipelinesascode.tekton.dev/source-branch":         "sourceBranch",
-					"pipelinesascode.tekton.dev/url-org":               "redhat",
-					tektonconsts.PipelineRunComponentVersionAnnotation: "v1",
+					"appstudio.redhat.com/updateComponentOnSuccess": "false",
+					"pipelinesascode.tekton.dev/on-target-branch":   "[main,master]",
+					"build.appstudio.openshift.io/repo":             "https://github.com/devfile-samples/devfile-sample-go-basic?rev=c713067b0e65fb3de50d1f7c457eb51c2ab0dbb0",
+					"foo":                                           "bar",
+					"chains.tekton.dev/signed":                      "true",
+					"pipelinesascode.tekton.dev/source-branch":      "sourceBranch",
+					"pipelinesascode.tekton.dev/url-org":            "redhat",
 				},
 				CreationTimestamp: metav1.Time{Time: time.Now()},
 			},
@@ -622,10 +622,8 @@ var _ = Describe("Pipeline Adapter", Ordered, func() {
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "build-plr-matching",
 					Labels: map[string]string{
-						tektonconsts.PipelineRunComponentLabel: "component-sample",
-					},
-					Annotations: map[string]string{
-						tektonconsts.PipelineRunComponentVersionAnnotation: "v1",
+						tektonconsts.PipelineRunComponentLabel:        "component-sample",
+						tektonconsts.PipelineRunComponentVersionLabel: "v1",
 					},
 				},
 			}
@@ -4153,35 +4151,35 @@ var _ = Describe("Pipeline Adapter", Ordered, func() {
 	When("componentVersionMatchesPipelineRun is called", func() {
 		It("does not match a different component", func() {
 			plr := buildPipelineRun.DeepCopy()
-			plr.Annotations[tektonconsts.PipelineRunComponentVersionAnnotation] = "main"
+			plr.Labels[tektonconsts.PipelineRunComponentVersionLabel] = "main"
 
 			Expect(componentVersionMatchesPipelineRun(v1beta2.ComponentVersion{Component: "other-component", Version: "main"}, hasComp.Name, plr)).To(BeFalse())
 		})
 
 		It("matches any PipelineRun version when the configured ComponentVersion has no version", func() {
 			plr := buildPipelineRun.DeepCopy()
-			plr.Annotations[tektonconsts.PipelineRunComponentVersionAnnotation] = "main"
+			plr.Labels[tektonconsts.PipelineRunComponentVersionLabel] = "main"
 
 			Expect(componentVersionMatchesPipelineRun(v1beta2.ComponentVersion{Component: hasComp.Name}, hasComp.Name, plr)).To(BeTrue())
 		})
 
-		It("matches a versioned ComponentVersion to an appstudio PipelineRun without a version annotation", func() {
+		It("matches a versioned ComponentVersion to an appstudio PipelineRun without a version label", func() {
 			plr := buildPipelineRun.DeepCopy()
-			delete(plr.Annotations, tektonconsts.PipelineRunComponentVersionAnnotation)
+			delete(plr.Labels, tektonconsts.PipelineRunComponentVersionLabel)
 
 			Expect(componentVersionMatchesPipelineRun(v1beta2.ComponentVersion{Component: hasComp.Name, Version: "main"}, hasComp.Name, plr)).To(BeTrue())
 		})
 
 		It("matches when the PipelineRun version equals the configured ComponentVersion", func() {
 			plr := buildPipelineRun.DeepCopy()
-			plr.Annotations[tektonconsts.PipelineRunComponentVersionAnnotation] = "main"
+			plr.Labels[tektonconsts.PipelineRunComponentVersionLabel] = "main"
 
 			Expect(componentVersionMatchesPipelineRun(v1beta2.ComponentVersion{Component: hasComp.Name, Version: "main"}, hasComp.Name, plr)).To(BeTrue())
 		})
 
 		It("does not match when the PipelineRun version differs from the configured ComponentVersion", func() {
 			plr := buildPipelineRun.DeepCopy()
-			plr.Annotations[tektonconsts.PipelineRunComponentVersionAnnotation] = "beta"
+			plr.Labels[tektonconsts.PipelineRunComponentVersionLabel] = "beta"
 
 			Expect(componentVersionMatchesPipelineRun(v1beta2.ComponentVersion{Component: hasComp.Name, Version: "main"}, hasComp.Name, plr)).To(BeFalse())
 		})

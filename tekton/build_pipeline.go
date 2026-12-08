@@ -157,7 +157,7 @@ func IsLatestBuildPipelineRunInComponent(pipelineRun *tektonv1.PipelineRun, pipe
 		}
 		timestamp := run.CreationTimestamp.Time
 		if componentVersion != "" {
-			if componentVersion == run.Annotations[gitops.SnapshotComponentVersionLabel] {
+			if componentVersion == run.Labels[consts.PipelineRunComponentVersionLabel] {
 				if pipelineStartTime.Before(timestamp) {
 					// pipeline is not the latest
 					// 1 second is minimal granularity, if both pipelines started at the same second, we cannot decide
@@ -237,7 +237,7 @@ func GetComponentSourceFromPipelineRun(pipelineRun *tektonv1.PipelineRun) (*appl
 }
 
 func GetComponentVersionFromPipelineRun(pipelineRun *tektonv1.PipelineRun) (string, error) {
-	if version, found := pipelineRun.Annotations[consts.PipelineRunComponentVersionAnnotation]; found {
+	if version, found := pipelineRun.Labels[consts.PipelineRunComponentVersionLabel]; found {
 		return version, nil
 	}
 	return "", nil

@@ -106,24 +106,24 @@ var _ = Describe("build pipeline", Ordered, func() {
 				Name:      "pipelinerun-build-sample",
 				Namespace: "default",
 				Labels: map[string]string{
-					"pipelines.appstudio.openshift.io/type":    "build",
-					"pipelines.openshift.io/used-by":           "build-cloud",
-					"pipelines.openshift.io/runtime":           "nodejs",
-					"pipelines.openshift.io/strategy":          "s2i",
-					"appstudio.openshift.io/component":         "component-sample",
-					"build.appstudio.redhat.com/target_branch": "main",
-					"pipelinesascode.tekton.dev/pull-request":  "1",
-					"pipelinesascode.tekton.dev/event-type":    "pull_request",
+					"pipelines.appstudio.openshift.io/type":       "build",
+					"pipelines.openshift.io/used-by":              "build-cloud",
+					"pipelines.openshift.io/runtime":              "nodejs",
+					"pipelines.openshift.io/strategy":             "s2i",
+					"appstudio.openshift.io/component":            "component-sample",
+					"build.appstudio.redhat.com/target_branch":    "main",
+					"pipelinesascode.tekton.dev/pull-request":     "1",
+					"pipelinesascode.tekton.dev/event-type":       "pull_request",
+					tektonconsts.PipelineRunComponentVersionLabel: "v1",
 				},
 				Annotations: map[string]string{
-					"appstudio.redhat.com/updateComponentOnSuccess":    "false",
-					"pipelinesascode.tekton.dev/on-target-branch":      "[main,master]",
-					"build.appstudio.openshift.io/repo":                "https://github.com/devfile-samples/devfile-sample-go-basic?rev=c713067b0e65fb3de50d1f7c457eb51c2ab0dbb0",
-					"foo":                                              "bar",
-					"chains.tekton.dev/signed":                         "true",
-					"pipelinesascode.tekton.dev/source-branch":         "sourceBranch",
-					"pipelinesascode.tekton.dev/url-org":               "redhat",
-					tektonconsts.PipelineRunComponentVersionAnnotation: "v1",
+					"appstudio.redhat.com/updateComponentOnSuccess": "false",
+					"pipelinesascode.tekton.dev/on-target-branch":   "[main,master]",
+					"build.appstudio.openshift.io/repo":             "https://github.com/devfile-samples/devfile-sample-go-basic?rev=c713067b0e65fb3de50d1f7c457eb51c2ab0dbb0",
+					"foo":                                           "bar",
+					"chains.tekton.dev/signed":                      "true",
+					"pipelinesascode.tekton.dev/source-branch":      "sourceBranch",
+					"pipelinesascode.tekton.dev/url-org":            "redhat",
 				},
 				CreationTimestamp: metav1.NewTime(time.Now().Add(time.Hour * 1)),
 			},
@@ -204,8 +204,8 @@ var _ = Describe("build pipeline", Ordered, func() {
 				Name:      "pipelinerun-build-sample2",
 				Namespace: "default",
 				Labels: map[string]string{
-					"appstudio.openshift.io/component":   "component-sample",
-					gitops.SnapshotComponentVersionLabel: "v1",
+					"appstudio.openshift.io/component":            "component-sample",
+					tektonconsts.PipelineRunComponentVersionLabel: "v1",
 				},
 				CreationTimestamp: metav1.NewTime(time.Now().Add(-time.Hour * 1)),
 			},
@@ -440,11 +440,11 @@ var _ = Describe("build pipeline", Ordered, func() {
 				Expect(version).To(Equal("v1"))
 			})
 
-			It("ensures error is returned when pipelinerun does not have component version annotation", func() {
+			It("ensures error is returned when pipelinerun does not have component version label", func() {
 				version, err := tekton.GetComponentVersionFromPipelineRun(buildPipelineRun2)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(version).To(BeEmpty())
-				//Expect(err.Error()).To(ContainSubstring(fmt.Sprintf("does not have '%s' annotation", tektonconsts.PipelineRunComponentVersionAnnotation)))
+				//Expect(err.Error()).To(ContainSubstring(fmt.Sprintf("does not have '%s' annotation", tektonconsts.PipelineRunComponentVersionLabel)))
 			})
 
 		})
