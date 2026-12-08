@@ -30,6 +30,7 @@ cover.html
 .mcp.json
 .mcp/*
 .gemini/*
+.codegraph/*
 
 # IDE directories
 .vscode/*
