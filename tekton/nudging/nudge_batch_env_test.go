@@ -1287,6 +1287,19 @@ var _ = Describe("newBatchID", func() {
 	})
 })
 
+var _ = Describe("batchHasAccumulatedCapture", func() {
+	It("matches only the requested source, PipelineRun, and digest", func() {
+		batch := v1beta2.ActiveBatch{Accumulated: []v1beta2.AccumulatedEntry{
+			{From: "other-source", BuildPipelineRun: "build-1", ImageDigest: "sha256:first"},
+			{From: "source", BuildPipelineRun: "build-1", ImageDigest: "sha256:stale"},
+			{From: "source", BuildPipelineRun: "build-1", ImageDigest: "sha256:current"},
+		}}
+
+		Expect(batchHasAccumulatedCapture(batch, "source", "build-1", "sha256:current")).To(BeTrue())
+		Expect(batchHasAccumulatedCapture(batch, "source", "build-1", "sha256:missing")).To(BeFalse())
+	})
+})
+
 var _ = Describe("buildResultFromComponentDigest", func() {
 	It("returns a NudgeBuildResult populated from component image and digest", func() {
 		comp := &applicationapiv1alpha1.Component{
