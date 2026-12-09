@@ -1,3 +1,12 @@
+# Component Controllers
+
+Two Component controllers exist, one per Component API group:
+
+- **`component`** (in `internal/controller/component/`): watches `konflux-ci.dev` Component CRs. It only runs the ServiceAccount operation described below.
+- **`appstudio-component`** (in `internal/controller/oldcomponent/`): watches `appstudio.redhat.com` Component CRs. It runs the full set of operations below and is planned to be deprecated in favor of the ComponentGroup model.
+
+The diagrams below describe the operations of the appstudio.redhat.com controller; the konflux-ci.dev controller performs only `EnsureComponentServiceAccountCreated()`.
+
 ```mermaid
 %%{init: {'theme':'forest'}}%%
 flowchart TD
@@ -65,4 +74,4 @@ isStaleOwner                  --No-->     continueProcessing2
 class predicate_creation_detected Amber;
 ```
 
-In the Application model the operations run in the order finalizer, ServiceAccount, cleanup. A Component without an Application runs only the ServiceAccount operation.
+In the Application model the operations run in the order finalizer, ServiceAccount, cleanup. A Component without an Application runs only the ServiceAccount operation. The konflux-ci.dev controller likewise runs only the ServiceAccount operation for every Component.
