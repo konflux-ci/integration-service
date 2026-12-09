@@ -1811,7 +1811,7 @@ func (a *Adapter) filterPipelineRunsForComponentGroup(allPipelineRuns *[]tektonv
 		if builtComponentName, found := keys.GetLabel(&pipelineRun, keys.BuildComponent()); found {
 			ok, version := h.GetComponentVersionFromComponentGroup(componentGroup, builtComponentName)
 			if ok {
-				if pipelineRun.Annotations[tektonconsts.PipelineRunComponentVersionAnnotation] == version {
+				if pipelineRun.Labels[tektonconsts.PipelineRunComponentVersionLabel] == version {
 					if slices.Contains(componentNames, builtComponentName) {
 						filteredPipelineRuns = append(filteredPipelineRuns, pipelineRun)
 						continue

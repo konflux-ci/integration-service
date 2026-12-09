@@ -6507,6 +6507,81 @@ var _ = Describe("Dependent scenarios snapshot adapter scheduling", Ordered, fun
 		})
 	})
 
+	Describe("filterPipelineRunsForComponentGroup", func() {
+		newBuildPipelineRun := func(name, component, version string) tektonv1.PipelineRun {
+			labels := map[string]string{}
+			if component != "" {
+				labels[keys.BuildComponent().New] = component
+			}
+			if version != "" {
+				labels[tektonconsts.PipelineRunComponentVersionLabel] = version
+			}
+			return tektonv1.PipelineRun{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      name,
+					Namespace: "default",
+					Labels:    labels,
+				},
+			}
+		}
+
+		componentGroup := &konfluxv1beta2.ComponentGroup{
+			Spec: konfluxv1beta2.ComponentGroupSpec{
+				Components: []konfluxv1beta2.ComponentReference{
+					{
+						Name:             "sample-component",
+						ComponentVersion: konfluxv1beta2.ComponentVersionReference{Name: "v1"},
+					},
+				},
+			},
+		}
+
+		It("keeps PipelineRuns whose component version matches the ComponentGroup", func() {
+			pipelineRuns := []tektonv1.PipelineRun{
+				newBuildPipelineRun("matching-version", "sample-component", "v1"),
+			}
+			adapter := &Adapter{}
+			filtered := adapter.filterPipelineRunsForComponentGroup(&pipelineRuns, componentGroup)
+			Expect(*filtered).To(HaveLen(1))
+			Expect((*filtered)[0].Name).To(Equal("matching-version"))
+		})
+
+		It("keeps PipelineRuns whose component belongs to the ComponentGroup even when the version differs", func() {
+			pipelineRuns := []tektonv1.PipelineRun{
+				newBuildPipelineRun("mismatched-version", "sample-component", "v2"),
+			}
+			adapter := &Adapter{}
+			filtered := adapter.filterPipelineRunsForComponentGroup(&pipelineRuns, componentGroup)
+			Expect(*filtered).To(HaveLen(1))
+			Expect((*filtered)[0].Name).To(Equal("mismatched-version"))
+		})
+
+		It("drops PipelineRuns whose component is not in the ComponentGroup", func() {
+			pipelineRuns := []tektonv1.PipelineRun{
+				newBuildPipelineRun("other-component", "other-component", "v1"),
+			}
+			adapter := &Adapter{}
+			filtered := adapter.filterPipelineRunsForComponentGroup(&pipelineRuns, componentGroup)
+			Expect(*filtered).To(BeEmpty())
+		})
+
+		It("drops PipelineRuns without a build component label", func() {
+			pipelineRuns := []tektonv1.PipelineRun{
+				newBuildPipelineRun("no-component-label", "", "v1"),
+			}
+			adapter := &Adapter{}
+			filtered := adapter.filterPipelineRunsForComponentGroup(&pipelineRuns, componentGroup)
+			Expect(*filtered).To(BeEmpty())
+		})
+
+		It("returns an empty slice when there are no PipelineRuns to filter", func() {
+			pipelineRuns := []tektonv1.PipelineRun{}
+			adapter := &Adapter{}
+			filtered := adapter.filterPipelineRunsForComponentGroup(&pipelineRuns, componentGroup)
+			Expect(*filtered).To(BeEmpty())
+		})
+	})
+
 	Describe("ensureMissingIntegrationPipelineRunsExist", func() {
 		It("returns no error when integration test scenarios is nil", func() {
 			adapter := newSampleAdapter(sampleSnapshot, &bytes.Buffer{})

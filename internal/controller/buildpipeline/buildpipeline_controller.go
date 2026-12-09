@@ -133,7 +133,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// Get version and context from pipelinerun
 	// if version does not exist, we must be using an application
 	// otherwise we are using a componentGroup
-	version, ok := pipelineRun.Annotations[tektonconsts.PipelineRunComponentVersionAnnotation]
+	version, ok := pipelineRun.Labels[tektonconsts.PipelineRunComponentVersionLabel]
 	if !ok || version == "" {
 		var component *applicationapiv1alpha1.Component
 		err = retry.OnError(retry.DefaultRetry, func(_ error) bool { return true }, func() error {

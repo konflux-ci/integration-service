@@ -358,7 +358,7 @@ const (
 var SnapshotComponentLabel = tektonconsts.ComponentNameLabel
 
 // SnapshotComponentVersionLabel is the Version of build snapshot component's version.
-var SnapshotComponentVersionLabel = tektonconsts.PipelineRunComponentVersionAnnotation
+var SnapshotComponentVersionLabel = tektonconsts.PipelineRunComponentVersionLabel
 
 const (
 	// maxPrefixLength is the maximum length of the prefix for the snapshot name

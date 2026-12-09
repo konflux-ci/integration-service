@@ -1314,7 +1314,7 @@ func (a *Adapter) filterPipelineRunsForComponentGroups(allBuildPipelineRuns *[]t
 			for _, componentGroup := range *componentGroups {
 				ok, version := h.GetComponentVersionFromComponentGroup(&componentGroup, builtComponentName)
 				if ok {
-					if buildPipelineRun.Annotations[tektonconsts.PipelineRunComponentVersionAnnotation] == version {
+					if buildPipelineRun.Labels[tektonconsts.PipelineRunComponentVersionLabel] == version {
 						componentNames := h.GetComponentNamesFromComponentGroup(&componentGroup)
 						if slices.Contains(componentNames, builtComponentName) {
 							filteredBuildPipelineRuns = append(filteredBuildPipelineRuns, buildPipelineRun)

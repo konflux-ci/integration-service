@@ -22,7 +22,6 @@ import (
 	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
 	"github.com/konflux-ci/integration-service/gitops"
 	"github.com/konflux-ci/integration-service/helpers"
-	tektonconsts "github.com/konflux-ci/integration-service/tekton/consts"
 )
 
 // GetAllnewComponentsInSnapshot returns a slice of SnapshotComponents. Any SnapshotComponents in the Snapshot that did not
@@ -32,7 +31,7 @@ func GetAllNewComponentsInSnapshot(snapshot *applicationapiv1alpha1.Snapshot) ([
 	snapshotComponents := []applicationapiv1alpha1.SnapshotComponent{}
 	if gitops.IsComponentSnapshot(snapshot) {
 		component, _ := gitops.LabelValue(snapshot, gitops.SnapshotComponentLabel)
-		version := snapshot.Annotations[tektonconsts.PipelineRunComponentVersionAnnotation]
+		version := snapshot.Labels[gitops.SnapshotComponentVersionLabel]
 		updatedComponent, err := getComponentFromSnapshotComponents(snapshot, component, version)
 		if err != nil {
 			return snapshotComponents, err

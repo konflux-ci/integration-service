@@ -185,8 +185,8 @@ const (
 	// Migration note: retained during ComponentGroup migration; remove after migration is complete.
 	PipelineRunComponentLabel = keys.PrefixAppstudio + "/component"
 
-	// PipelineRunComponentVersionAnnotation denotes the componentVersion for the build
-	PipelineRunComponentVersionAnnotation = "build.konflux-ci.dev/version"
+	// PipelineRunComponentVersionLabel is the label denoting the componentVersion for the build
+	PipelineRunComponentVersionLabel = "build.konflux-ci.dev/version"
 
 	// Migration note: retained during ComponentGroup migration; remove after migration is complete.
 	PipelineRunComponentVersionContextAnnotation = "appstudio.openshift.io/context"
