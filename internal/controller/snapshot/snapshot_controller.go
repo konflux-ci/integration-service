@@ -21,12 +21,14 @@ import (
 	"fmt"
 
 	"github.com/go-logr/logr"
+	konfluxapiv1alpha1 "github.com/konflux-ci/application-api/api/konflux/v1alpha1"
 	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
 	"github.com/konflux-ci/integration-service/api/konflux/v1beta2"
 	"github.com/konflux-ci/integration-service/cache"
 	"github.com/konflux-ci/integration-service/gitops"
 	"github.com/konflux-ci/integration-service/helpers"
 	"github.com/konflux-ci/integration-service/loader"
+	"github.com/konflux-ci/integration-service/pkg/conversion"
 	"github.com/konflux-ci/operator-toolkit/controller"
 	toolkitpredicates "github.com/konflux-ci/operator-toolkit/predicates"
 	toolkitutils "github.com/konflux-ci/operator-toolkit/utils"
@@ -36,6 +38,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 )
 
@@ -58,6 +61,10 @@ func NewSnapshotReconciler(client client.Client, logger *logr.Logger, scheme *ru
 //+kubebuilder:rbac:groups=appstudio.redhat.com,resources=snapshots,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=appstudio.redhat.com,resources=snapshots/status,verbs=get;update;patch
 //+kubebuilder:rbac:groups=appstudio.redhat.com,resources=snapshots/finalizers,verbs=update
+// TODO: remove when we remove support for the old apiGroup
+//+kubebuilder:rbac:groups=konflux-ci.dev,resources=snapshots,verbs=get;list;watch;create;update;patch;delete
+//+kubebuilder:rbac:groups=konflux-ci.dev,resources=snapshots/status,verbs=get;update;patch
+//+kubebuilder:rbac:groups=konflux-ci.dev,resources=snapshots/finalizers,verbs=update
 //+kubebuilder:rbac:groups=tekton.dev,resources=pipelineruns,verbs=get;list;watch;create;update;patch;delete;deletecollection
 //+kubebuilder:rbac:groups=tekton.dev,resources=pipelineruns/status,verbs=get;update;patch
 //+kubebuilder:rbac:groups=appstudio.redhat.com,resources=applications/finalizers,verbs=update
@@ -82,12 +89,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	snapshot := &applicationapiv1alpha1.Snapshot{}
 	err := r.Get(ctx, req.NamespacedName, snapshot)
 	if err != nil {
-		logger.Error(err, "Failed to get snapshot for", "req", req.NamespacedName)
-		if errors.IsNotFound(err) {
-			return ctrl.Result{}, nil
+		if !errors.IsNotFound(err) {
+			logger.Error(err, "Failed to get snapshot for", "req", req.NamespacedName)
+			return ctrl.Result{}, err
 		}
-
-		return ctrl.Result{}, err
+		// Fall back to the konflux-ci.dev Snapshot and convert it to the canonical type.
+		// TODO: remove when we remove support for the old apiGroup
+		konfluxSnapshot := &konfluxapiv1alpha1.Snapshot{}
+		if konfluxErr := r.Get(ctx, req.NamespacedName, konfluxSnapshot); konfluxErr != nil {
+			if errors.IsNotFound(konfluxErr) {
+				return ctrl.Result{}, nil
+			}
+			logger.Error(konfluxErr, "Failed to get snapshot for", "req", req.NamespacedName)
+			return ctrl.Result{}, konfluxErr
+		}
+		converted := conversion.ConvertSnapshotNewToOld(*konfluxSnapshot)
+		snapshot = &converted
 	}
 
 	if toolkitutils.IsObjectRestoredFromBackup(snapshot) {
@@ -228,6 +245,10 @@ func setupControllerWithManager(manager ctrl.Manager, controller *Reconciler) er
 
 	return ctrl.NewControllerManagedBy(manager).
 		For(&applicationapiv1alpha1.Snapshot{}).
+		// Also watch konflux-ci.dev Snapshots. The global event filter below applies to all
+		// sources, so the same predicates are reused for both apiGroups.
+		// TODO: remove when we remove support for the old apiGroup
+		Watches(&konfluxapiv1alpha1.Snapshot{}, &handler.EnqueueRequestForObject{}).
 		Named("snapshot").
 		WithEventFilter(
 			predicate.And(

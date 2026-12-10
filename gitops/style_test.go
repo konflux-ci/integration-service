@@ -3,6 +3,7 @@ package gitops_test
 import (
 	"context"
 
+	konfluxapiv1alpha1 "github.com/konflux-ci/application-api/api/konflux/v1alpha1"
 	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
 	"github.com/konflux-ci/integration-service/gitops"
 	"github.com/konflux-ci/integration-service/pkg/keys"
@@ -11,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -87,7 +89,7 @@ var _ = Describe("Owned snapshot metadata", func() {
 		Expect(newObject.Annotations).NotTo(HaveKey(keys.Test("style").Old))
 	})
 
-	It("AnnotateSnapshot writes new-style metadata for a new-style Snapshot", func() {
+	It("AnnotateSnapshot writes new-style metadata and routes to the konflux-ci.dev kind for a new-style Snapshot", func() {
 		snapshot := &applicationapiv1alpha1.Snapshot{
 			TypeMeta: metav1.TypeMeta{
 				APIVersion: "konflux-ci.dev/v1alpha1",
@@ -95,13 +97,23 @@ var _ = Describe("Owned snapshot metadata", func() {
 			},
 			ObjectMeta: metav1.ObjectMeta{Name: "snapshot", Namespace: "default"},
 		}
+		// The konflux-ci.dev resource the tagged canonical snapshot maps to.
+		konfluxSnapshot := &konfluxapiv1alpha1.Snapshot{
+			ObjectMeta: metav1.ObjectMeta{Name: "snapshot", Namespace: "default"},
+		}
 		scheme := runtime.NewScheme()
 		Expect(applicationapiv1alpha1.AddToScheme(scheme)).To(Succeed())
-		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(snapshot).Build()
+		Expect(konfluxapiv1alpha1.AddToScheme(scheme)).To(Succeed())
+		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(konfluxSnapshot).Build()
 
 		Expect(gitops.AnnotateSnapshot(context.Background(), snapshot, keys.Test("status").Old, "passed", cl)).To(Succeed())
 		Expect(snapshot.Annotations).To(HaveKeyWithValue(keys.Test("status").New, "passed"))
 		Expect(snapshot.Annotations).NotTo(HaveKey(keys.Test("status").Old))
+
+		// The write must have been routed to the konflux-ci.dev object.
+		fetched := &konfluxapiv1alpha1.Snapshot{}
+		Expect(cl.Get(context.Background(), client.ObjectKeyFromObject(konfluxSnapshot), fetched)).To(Succeed())
+		Expect(fetched.Annotations).To(HaveKeyWithValue(keys.Test("status").New, "passed"))
 	})
 
 	It("AnnotateComponent writes new-style metadata for a new-style Component", func() {

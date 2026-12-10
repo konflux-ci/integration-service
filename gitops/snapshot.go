@@ -33,6 +33,7 @@ import (
 	konfluxv1beta2 "github.com/konflux-ci/integration-service/api/konflux/v1beta2"
 	"github.com/konflux-ci/integration-service/api/v1beta2"
 	"github.com/konflux-ci/integration-service/helpers"
+	"github.com/konflux-ci/integration-service/pkg/conversion"
 	"github.com/konflux-ci/integration-service/pkg/keys"
 	"github.com/konflux-ci/integration-service/pkg/metrics"
 	tektonconsts "github.com/konflux-ci/integration-service/tekton/consts"
@@ -435,10 +436,49 @@ func IsSnapshotMarkedAsPassed(snapshot *applicationapiv1alpha1.Snapshot) bool {
 	return IsSnapshotStatusConditionSet(snapshot, AppStudioTestSucceededCondition, metav1.ConditionTrue, "")
 }
 
+// PatchSnapshotStatus routes a status subresource patch to the correct apiGroup based on the
+// canonical Snapshot's origin (recorded in its TypeMeta during read-conversion). When the Snapshot
+// originated from konflux-ci.dev both the before (base) and after (desired) states are converted to
+// the konflux-ci.dev type before patching; otherwise the appstudio.redhat.com object is patched as
+// before. after is updated in place with the server's resourceVersion so callers observe the write.
+// TODO: remove when we remove support for the old apiGroup
+func PatchSnapshotStatus(ctx context.Context, adapterClient client.Client, before, after *applicationapiv1alpha1.Snapshot) error {
+	if conversion.IsKonfluxSnapshot(after) {
+		konfluxBefore := conversion.ConvertSnapshotOldToNew(*before)
+		konfluxAfter := conversion.ConvertSnapshotOldToNew(*after)
+		patch := client.MergeFrom(&konfluxBefore)
+		if err := adapterClient.Status().Patch(ctx, &konfluxAfter, patch); err != nil {
+			return err
+		}
+		after.ResourceVersion = konfluxAfter.ResourceVersion
+		return nil
+	}
+	patch := client.MergeFrom(before)
+	return adapterClient.Status().Patch(ctx, after, patch)
+}
+
+// PatchSnapshot routes a metadata (label/annotation/ownerReference) patch to the correct apiGroup
+// based on the canonical Snapshot's origin. See PatchSnapshotStatus for the routing details.
+// TODO: remove when we remove support for the old apiGroup
+func PatchSnapshot(ctx context.Context, adapterClient client.Client, before, after *applicationapiv1alpha1.Snapshot) error {
+	if conversion.IsKonfluxSnapshot(after) {
+		konfluxBefore := conversion.ConvertSnapshotOldToNew(*before)
+		konfluxAfter := conversion.ConvertSnapshotOldToNew(*after)
+		patch := client.MergeFrom(&konfluxBefore)
+		if err := adapterClient.Patch(ctx, &konfluxAfter, patch); err != nil {
+			return err
+		}
+		after.ResourceVersion = konfluxAfter.ResourceVersion
+		return nil
+	}
+	patch := client.MergeFrom(before)
+	return adapterClient.Patch(ctx, after, patch)
+}
+
 // MarkSnapshotAsPassed updates the AppStudio Test succeeded condition for the Snapshot to passed.
 // If the patch command fails, an error will be returned.
 func MarkSnapshotAsPassed(ctx context.Context, adapterClient client.Client, snapshot *applicationapiv1alpha1.Snapshot, message string) error {
-	patch := client.MergeFrom(snapshot.DeepCopy())
+	before := snapshot.DeepCopy()
 	condition := metav1.Condition{
 		Type:    AppStudioTestSucceededCondition,
 		Status:  metav1.ConditionTrue,
@@ -447,7 +487,7 @@ func MarkSnapshotAsPassed(ctx context.Context, adapterClient client.Client, snap
 	}
 	meta.SetStatusCondition(&snapshot.Status.Conditions, condition)
 
-	err := adapterClient.Status().Patch(ctx, snapshot, patch)
+	err := PatchSnapshotStatus(ctx, adapterClient, before, snapshot)
 	if err != nil {
 		return err
 	}
@@ -465,7 +505,7 @@ func IsSnapshotMarkedAsFailed(snapshot *applicationapiv1alpha1.Snapshot) bool {
 // MarkSnapshotAsFailed updates the AppStudio Test succeeded condition for the Snapshot to failed.
 // If the patch command fails, an error will be returned.
 func MarkSnapshotAsFailed(ctx context.Context, adapterClient client.Client, snapshot *applicationapiv1alpha1.Snapshot, message string) error {
-	patch := client.MergeFrom(snapshot.DeepCopy())
+	before := snapshot.DeepCopy()
 	condition := metav1.Condition{
 		Type:    AppStudioTestSucceededCondition,
 		Status:  metav1.ConditionFalse,
@@ -474,7 +514,7 @@ func MarkSnapshotAsFailed(ctx context.Context, adapterClient client.Client, snap
 	}
 	meta.SetStatusCondition(&snapshot.Status.Conditions, condition)
 
-	err := adapterClient.Status().Patch(ctx, snapshot, patch)
+	err := PatchSnapshotStatus(ctx, adapterClient, before, snapshot)
 	if err != nil {
 		return err
 	}
@@ -487,7 +527,7 @@ func MarkSnapshotAsFailed(ctx context.Context, adapterClient client.Client, snap
 // MarkSnapshotAsCanceled updates the AppStudio Test canceled condition for the Snapshot to 'Canceled'.
 // If the patch command fails, an error will be returned.
 func MarkSnapshotAsCanceled(ctx context.Context, adapterClient client.Client, snapshot *applicationapiv1alpha1.Snapshot, message string) error {
-	patch := client.MergeFrom(snapshot.DeepCopy())
+	before := snapshot.DeepCopy()
 	condition := metav1.Condition{
 		Type:    AppStudioIntegrationStatusCondition,
 		Status:  metav1.ConditionTrue,
@@ -496,7 +536,7 @@ func MarkSnapshotAsCanceled(ctx context.Context, adapterClient client.Client, sn
 	}
 	meta.SetStatusCondition(&snapshot.Status.Conditions, condition)
 
-	err := adapterClient.Status().Patch(ctx, snapshot, patch)
+	err := PatchSnapshotStatus(ctx, adapterClient, before, snapshot)
 	if err != nil {
 		return err
 	}
@@ -514,9 +554,9 @@ func IsSnapshotMarkedAsCanceled(snapshot *applicationapiv1alpha1.Snapshot) bool 
 // MarkSnapshotAsInvalid updates the AppStudio integration status condition for the Snapshot to invalid.
 // If the patch command fails, an error will be returned.
 func MarkSnapshotAsInvalid(ctx context.Context, adapterClient client.Client, snapshot *applicationapiv1alpha1.Snapshot, message string) error {
-	patch := client.MergeFrom(snapshot.DeepCopy())
+	before := snapshot.DeepCopy()
 	SetSnapshotIntegrationStatusAsInvalid(snapshot, message)
-	err := adapterClient.Status().Patch(ctx, snapshot, patch)
+	err := PatchSnapshotStatus(ctx, adapterClient, before, snapshot)
 	if err != nil {
 		return err
 	}
@@ -555,14 +595,14 @@ func SetSnapshotIntegrationStatusAsError(snapshot *applicationapiv1alpha1.Snapsh
 // MarkSnapshotIntegrationStatusAsInProgress sets the AppStudio integration status condition for the Snapshot to In Progress.
 func MarkSnapshotIntegrationStatusAsInProgress(ctx context.Context, adapterClient client.Client, snapshot *applicationapiv1alpha1.Snapshot, message string) error {
 	log := log.FromContext(ctx)
-	patch := client.MergeFrom(snapshot.DeepCopy())
+	before := snapshot.DeepCopy()
 	meta.SetStatusCondition(&snapshot.Status.Conditions, metav1.Condition{
 		Type:    AppStudioIntegrationStatusCondition,
 		Status:  metav1.ConditionUnknown,
 		Reason:  AppStudioIntegrationStatusInProgress,
 		Message: message,
 	})
-	err := adapterClient.Status().Patch(ctx, snapshot, patch)
+	err := PatchSnapshotStatus(ctx, adapterClient, before, snapshot)
 	if err != nil {
 		return err
 	}
@@ -595,7 +635,7 @@ func PrepareToRegisterIntegrationPipelineRunStarted(snapshot *applicationapiv1al
 
 // MarkSnapshotIntegrationStatusAsFinished sets the AppStudio integration status condition for the Snapshot to Finished.
 func MarkSnapshotIntegrationStatusAsFinished(ctx context.Context, adapterClient client.Client, snapshot *applicationapiv1alpha1.Snapshot, message string) error {
-	patch := client.MergeFrom(snapshot.DeepCopy())
+	before := snapshot.DeepCopy()
 	condition := metav1.Condition{
 		Type:    AppStudioIntegrationStatusCondition,
 		Status:  metav1.ConditionTrue,
@@ -604,7 +644,7 @@ func MarkSnapshotIntegrationStatusAsFinished(ctx context.Context, adapterClient 
 	}
 	meta.SetStatusCondition(&snapshot.Status.Conditions, condition)
 
-	err := adapterClient.Status().Patch(ctx, snapshot, patch)
+	err := PatchSnapshotStatus(ctx, adapterClient, before, snapshot)
 	if err != nil {
 		return err
 	}
@@ -679,7 +719,7 @@ func IsSnapshotMarkedAsAutoReleased(snapshot *applicationapiv1alpha1.Snapshot) b
 // MarkSnapshotAsAutoReleased updates the SnapshotAutoReleasedCondition for the Snapshot to 'AutoReleased'.
 // If the patch command fails, an error will be returned.
 func MarkSnapshotAsAutoReleased(ctx context.Context, adapterClient client.Client, snapshot *applicationapiv1alpha1.Snapshot, message string) error {
-	patch := client.MergeFrom(snapshot.DeepCopy())
+	before := snapshot.DeepCopy()
 	condition := metav1.Condition{
 		Type:    SnapshotAutoReleasedCondition,
 		Status:  metav1.ConditionTrue,
@@ -688,7 +728,7 @@ func MarkSnapshotAsAutoReleased(ctx context.Context, adapterClient client.Client
 	}
 	meta.SetStatusCondition(&snapshot.Status.Conditions, condition)
 
-	err := adapterClient.Status().Patch(ctx, snapshot, patch)
+	err := PatchSnapshotStatus(ctx, adapterClient, before, snapshot)
 	if err != nil {
 		return err
 	}
@@ -1167,12 +1207,12 @@ func GetIntegrationTestRunLabelValue(obj metav1.Object) (string, bool) {
 
 // RemoveIntegrationTestRerunLabel removes re-run label from snapshot
 func RemoveIntegrationTestRerunLabel(ctx context.Context, adapterClient client.Client, snapshot *applicationapiv1alpha1.Snapshot) error {
-	patch := client.MergeFrom(snapshot.DeepCopy())
+	before := snapshot.DeepCopy()
 	err := DeleteOwnedLabel(snapshot, SnapshotIntegrationTestRun)
 	if err != nil {
 		return fmt.Errorf("failed to delete label %s: %w", SnapshotIntegrationTestRun, err)
 	}
-	err = adapterClient.Patch(ctx, snapshot, patch)
+	err = PatchSnapshot(ctx, adapterClient, before, snapshot)
 	if err != nil {
 		return fmt.Errorf("failed to patch snapshot: %w", err)
 	}
@@ -1182,12 +1222,12 @@ func RemoveIntegrationTestRerunLabel(ctx context.Context, adapterClient client.C
 
 // AddIntegrationTestRerunLabel adding re-run label to snapshot
 func AddIntegrationTestRerunLabel(ctx context.Context, adapterClient client.Client, snapshot *applicationapiv1alpha1.Snapshot, integrationTestScenarioName string) error {
-	patch := client.MergeFrom(snapshot.DeepCopy())
+	before := snapshot.DeepCopy()
 	err := SetOwnedLabel(snapshot, SnapshotIntegrationTestRun, integrationTestScenarioName)
 	if err != nil {
 		return fmt.Errorf("failed to add label %s: %w", SnapshotIntegrationTestRun, err)
 	}
-	err = adapterClient.Patch(ctx, snapshot, patch)
+	err = PatchSnapshot(ctx, adapterClient, before, snapshot)
 	if err != nil {
 		return fmt.Errorf("failed to patch snapshot: %w", err)
 	}
@@ -1211,7 +1251,7 @@ func GetLatestUpdateTime(snapshot *applicationapiv1alpha1.Snapshot) (time.Time, 
 
 func ResetSnapshotStatusConditions(ctx context.Context, adapterClient client.Client, snapshot *applicationapiv1alpha1.Snapshot, message string) error {
 	if HaveAppStudioTestsFinished(snapshot) {
-		patch := client.MergeFrom(snapshot.DeepCopy())
+		before := snapshot.DeepCopy()
 		meta.SetStatusCondition(&snapshot.Status.Conditions, metav1.Condition{
 			Type:    AppStudioIntegrationStatusCondition,
 			Status:  metav1.ConditionUnknown,
@@ -1225,7 +1265,7 @@ func ResetSnapshotStatusConditions(ctx context.Context, adapterClient client.Cli
 			Message: message,
 		})
 
-		err := adapterClient.Status().Patch(ctx, snapshot, patch)
+		err := PatchSnapshotStatus(ctx, adapterClient, before, snapshot)
 		return err
 	}
 
@@ -1347,12 +1387,12 @@ func IsComponentSnapshotCreatedByPACPushEvent(snapshot *applicationapiv1alpha1.S
 
 // TODO: delete when we remove old application-specific code
 func SetOwnerReferenceApplication(ctx context.Context, adapterClient client.Client, snapshot *applicationapiv1alpha1.Snapshot, owner *applicationapiv1alpha1.Application) (*applicationapiv1alpha1.Snapshot, error) {
-	patch := client.MergeFrom(snapshot.DeepCopy())
+	before := snapshot.DeepCopy()
 	err := ctrl.SetControllerReference(owner, snapshot, adapterClient.Scheme())
 	if err != nil {
 		return snapshot, err
 	}
-	err = adapterClient.Patch(ctx, snapshot, patch)
+	err = PatchSnapshot(ctx, adapterClient, before, snapshot)
 	if err != nil {
 		return snapshot, err
 	}
@@ -1361,12 +1401,12 @@ func SetOwnerReferenceApplication(ctx context.Context, adapterClient client.Clie
 
 // SetOwnerReference sets the ComponentGroup as an owner of the snapshot
 func SetOwnerReference(ctx context.Context, adapterClient client.Client, snapshot *applicationapiv1alpha1.Snapshot, owner *konfluxv1beta2.ComponentGroup) (*applicationapiv1alpha1.Snapshot, error) {
-	patch := client.MergeFrom(snapshot.DeepCopy())
+	before := snapshot.DeepCopy()
 	err := ctrl.SetControllerReference(owner, snapshot, adapterClient.Scheme())
 	if err != nil {
 		return snapshot, err
 	}
-	err = adapterClient.Patch(ctx, snapshot, patch)
+	err = PatchSnapshot(ctx, adapterClient, before, snapshot)
 	if err != nil {
 		return snapshot, err
 	}
@@ -1479,13 +1519,13 @@ func SortSnapshots(snapshots []applicationapiv1alpha1.Snapshot) []applicationapi
 
 // AnnotateSnapshot sets annotation for a snapshot in defined context, return error if meeting it
 func AnnotateSnapshot(ctx context.Context, snapshot *applicationapiv1alpha1.Snapshot, key, value string, cl client.Client) error {
-	patch := client.MergeFrom(snapshot.DeepCopy())
+	before := snapshot.DeepCopy()
 
 	if err := SetOwnedAnnotation(snapshot, key, value); err != nil {
 		return fmt.Errorf("failed to set annotation %s on Snapshot %s: %w", key, snapshot.Name, err)
 	}
 
-	err := cl.Patch(ctx, snapshot, patch)
+	err := PatchSnapshot(ctx, cl, before, snapshot)
 	if err != nil {
 		return err
 	}

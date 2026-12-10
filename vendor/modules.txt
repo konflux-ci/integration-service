@@ -432,7 +432,7 @@ github.com/klauspost/compress/zstd/internal/xxhash
 # github.com/klauspost/cpuid/v2 v2.3.0
 ## explicit; go 1.22
 github.com/klauspost/cpuid/v2
-# github.com/konflux-ci/application-api v0.0.0-20260727123715-2999a91451c6
+# github.com/konflux-ci/application-api v0.0.0-20261203143105-e55fcb8b5b78
 ## explicit; go 1.19
 github.com/konflux-ci/application-api/api/konflux/v1alpha1
 github.com/konflux-ci/application-api/api/v1alpha1

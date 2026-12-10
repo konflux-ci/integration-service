@@ -30,6 +30,7 @@ import (
 	"strconv"
 	"time"
 
+	konfluxapiv1alpha1 "github.com/konflux-ci/application-api/api/konflux/v1alpha1"
 	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
 	"github.com/konflux-ci/integration-service/gitops"
 	"github.com/konflux-ci/integration-service/pkg/keys"
@@ -1098,13 +1099,33 @@ var _ = Describe("Gitops functions for managing Snapshots", Ordered, func() {
 			Expect(val).To(Equal(testScenario))
 		})
 
-		It("writes only the new run label on a konflux snapshot", func() {
+		It("writes only the new run label and routes to the konflux-ci.dev kind for a konflux snapshot", func() {
 			testScenario := "test-scenario"
-			hasSnapshot.APIVersion = "konflux-ci.dev/v1alpha1"
-			err := gitops.AddIntegrationTestRerunLabel(ctx, k8sClient, hasSnapshot, testScenario)
+			// Create a konflux-ci.dev Snapshot resource that the tagged canonical snapshot maps to.
+			konfluxSnapshot := &konfluxapiv1alpha1.Snapshot{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "konflux-rerun-snapshot",
+					Namespace: hasSnapshot.Namespace,
+				},
+				Spec: konfluxapiv1alpha1.SnapshotSpec{ComponentGroup: "component-group"},
+			}
+			Expect(k8sClient.Create(ctx, konfluxSnapshot)).Should(Succeed())
+			defer func() { Expect(k8sClient.Delete(ctx, konfluxSnapshot)).Should(Succeed()) }()
+
+			// The loader would hand us a canonical Snapshot tagged with the konflux-ci.dev origin.
+			canonical := &applicationapiv1alpha1.Snapshot{
+				TypeMeta:   metav1.TypeMeta{APIVersion: "konflux-ci.dev/v1alpha1", Kind: "Snapshot"},
+				ObjectMeta: *konfluxSnapshot.ObjectMeta.DeepCopy(),
+			}
+			err := gitops.AddIntegrationTestRerunLabel(ctx, k8sClient, canonical, testScenario)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(hasSnapshot.Labels).To(HaveKeyWithValue(keys.Test("run").New, testScenario))
-			Expect(hasSnapshot.Labels).NotTo(HaveKey(gitops.SnapshotIntegrationTestRun))
+			Expect(canonical.Labels).To(HaveKeyWithValue(keys.Test("run").New, testScenario))
+			Expect(canonical.Labels).NotTo(HaveKey(gitops.SnapshotIntegrationTestRun))
+
+			// The write must have been routed to the konflux-ci.dev object, not an appstudio one.
+			fetched := &konfluxapiv1alpha1.Snapshot{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(konfluxSnapshot), fetched)).To(Succeed())
+			Expect(fetched.Labels).To(HaveKeyWithValue(keys.Test("run").New, testScenario))
 		})
 
 	})
@@ -2068,5 +2089,124 @@ var _ = Describe("AppStudio workload labels on Snapshots", func() {
 		Expect(group.Labels).To(HaveKeyWithValue("appstudio.openshift.io/example", "value"))
 		Expect(group.Labels).To(HaveKeyWithValue(gitops.ApplicationNameLabel, "owner"))
 		Expect(group.Labels).NotTo(HaveKey(gitops.SnapshotComponentLabel))
+	})
+})
+
+var _ = Describe("PatchSnapshotStatus and PatchSnapshot apiGroup routing", func() {
+	const testCondition = "AppStudioTestSucceeded"
+
+	Describe("PatchSnapshotStatus", func() {
+		It("routes the status patch to the konflux-ci.dev kind for a konflux snapshot", func() {
+			konfluxSnapshot := &konfluxapiv1alpha1.Snapshot{
+				ObjectMeta: metav1.ObjectMeta{Name: "konflux-status-snapshot", Namespace: "default"},
+				Spec:       konfluxapiv1alpha1.SnapshotSpec{ComponentGroup: "component-group"},
+			}
+			Expect(k8sClient.Create(ctx, konfluxSnapshot)).Should(Succeed())
+			defer func() { Expect(k8sClient.Delete(ctx, konfluxSnapshot)).Should(Succeed()) }()
+
+			// The loader hands us a canonical Snapshot tagged with the konflux-ci.dev origin.
+			before := &applicationapiv1alpha1.Snapshot{
+				TypeMeta:   metav1.TypeMeta{APIVersion: "konflux-ci.dev/v1alpha1", Kind: "Snapshot"},
+				ObjectMeta: *konfluxSnapshot.ObjectMeta.DeepCopy(),
+			}
+			after := before.DeepCopy()
+			meta.SetStatusCondition(&after.Status.Conditions, metav1.Condition{
+				Type: testCondition, Status: metav1.ConditionTrue, Reason: "Passed", Message: "ok",
+			})
+
+			Expect(gitops.PatchSnapshotStatus(ctx, k8sClient, before, after)).To(Succeed())
+			// after is updated in place with the server's resourceVersion.
+			Expect(after.ResourceVersion).NotTo(BeEmpty())
+
+			// The write must have been routed to the konflux-ci.dev object (read via the cached
+			// manager client, so allow for cache propagation).
+			Eventually(func() bool {
+				fetched := &konfluxapiv1alpha1.Snapshot{}
+				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(konfluxSnapshot), fetched); err != nil {
+					return false
+				}
+				return meta.IsStatusConditionTrue(fetched.Status.Conditions, testCondition)
+			}, time.Second*10).Should(BeTrue())
+		})
+
+		It("routes the status patch to the appstudio.redhat.com kind for a canonical snapshot", func() {
+			appSnapshot := &applicationapiv1alpha1.Snapshot{
+				ObjectMeta: metav1.ObjectMeta{Name: "appstudio-status-snapshot", Namespace: "default"},
+				Spec:       applicationapiv1alpha1.SnapshotSpec{Application: "application-sample"},
+			}
+			Expect(k8sClient.Create(ctx, appSnapshot)).Should(Succeed())
+			defer func() { Expect(k8sClient.Delete(ctx, appSnapshot)).Should(Succeed()) }()
+
+			before := appSnapshot.DeepCopy()
+			after := before.DeepCopy()
+			meta.SetStatusCondition(&after.Status.Conditions, metav1.Condition{
+				Type: testCondition, Status: metav1.ConditionTrue, Reason: "Passed", Message: "ok",
+			})
+
+			Expect(gitops.PatchSnapshotStatus(ctx, k8sClient, before, after)).To(Succeed())
+
+			Eventually(func() bool {
+				fetched := &applicationapiv1alpha1.Snapshot{}
+				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(appSnapshot), fetched); err != nil {
+					return false
+				}
+				return meta.IsStatusConditionTrue(fetched.Status.Conditions, testCondition)
+			}, time.Second*10).Should(BeTrue())
+		})
+
+		It("returns an error when the konflux-ci.dev snapshot does not exist", func() {
+			before := &applicationapiv1alpha1.Snapshot{
+				TypeMeta:   metav1.TypeMeta{APIVersion: "konflux-ci.dev/v1alpha1", Kind: "Snapshot"},
+				ObjectMeta: metav1.ObjectMeta{Name: "missing-konflux-snapshot", Namespace: "default"},
+			}
+			after := before.DeepCopy()
+			meta.SetStatusCondition(&after.Status.Conditions, metav1.Condition{
+				Type: testCondition, Status: metav1.ConditionTrue, Reason: "Passed", Message: "ok",
+			})
+			err := gitops.PatchSnapshotStatus(ctx, k8sClient, before, after)
+			Expect(err).To(HaveOccurred())
+			Expect(errors.IsNotFound(err)).To(BeTrue())
+		})
+	})
+
+	Describe("PatchSnapshot", func() {
+		It("routes the metadata patch to the konflux-ci.dev kind for a konflux snapshot", func() {
+			konfluxSnapshot := &konfluxapiv1alpha1.Snapshot{
+				ObjectMeta: metav1.ObjectMeta{Name: "konflux-meta-snapshot", Namespace: "default"},
+				Spec:       konfluxapiv1alpha1.SnapshotSpec{ComponentGroup: "component-group"},
+			}
+			Expect(k8sClient.Create(ctx, konfluxSnapshot)).Should(Succeed())
+			defer func() { Expect(k8sClient.Delete(ctx, konfluxSnapshot)).Should(Succeed()) }()
+
+			before := &applicationapiv1alpha1.Snapshot{
+				TypeMeta:   metav1.TypeMeta{APIVersion: "konflux-ci.dev/v1alpha1", Kind: "Snapshot"},
+				ObjectMeta: *konfluxSnapshot.ObjectMeta.DeepCopy(),
+			}
+			after := before.DeepCopy()
+			after.Labels = map[string]string{"example.konflux-ci.dev/test": "value"}
+
+			Expect(gitops.PatchSnapshot(ctx, k8sClient, before, after)).To(Succeed())
+			Expect(after.ResourceVersion).NotTo(BeEmpty())
+
+			Eventually(func() map[string]string {
+				fetched := &konfluxapiv1alpha1.Snapshot{}
+				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(konfluxSnapshot), fetched); err != nil {
+					return nil
+				}
+				return fetched.Labels
+			}, time.Second*10).Should(HaveKeyWithValue("example.konflux-ci.dev/test", "value"))
+		})
+
+		It("returns an error when the konflux-ci.dev snapshot does not exist", func() {
+			before := &applicationapiv1alpha1.Snapshot{
+				TypeMeta:   metav1.TypeMeta{APIVersion: "konflux-ci.dev/v1alpha1", Kind: "Snapshot"},
+				ObjectMeta: metav1.ObjectMeta{Name: "missing-konflux-meta-snapshot", Namespace: "default"},
+			}
+			after := before.DeepCopy()
+			after.Labels = map[string]string{"example.konflux-ci.dev/test": "value"}
+			err := gitops.PatchSnapshot(ctx, k8sClient, before, after)
+			Expect(err).To(HaveOccurred())
+			Expect(errors.IsNotFound(err)).To(BeTrue())
+		})
 	})
 })

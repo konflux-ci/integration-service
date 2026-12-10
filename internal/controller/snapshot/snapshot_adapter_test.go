@@ -41,6 +41,7 @@ import (
 	. "github.com/onsi/gomega"
 	. "github.com/onsi/gomega/gstruct"
 
+	konfluxappapiv1alpha1 "github.com/konflux-ci/application-api/api/konflux/v1alpha1"
 	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
 	imagerepositoryv1alpha1 "github.com/konflux-ci/image-controller/api/v1alpha1"
 	konfluxv1beta2 "github.com/konflux-ci/integration-service/api/konflux/v1beta2"
@@ -72,6 +73,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 )
 
@@ -6041,6 +6043,117 @@ var _ = Describe("Snapshot Adapter", Ordered, func() {
 			Expect(result.RequeueRequest).To(BeTrue())
 			Expect(result.CancelRequest).To(BeFalse())
 		})
+
+		It("re-reads the latest snapshot and retries when the deferred status patch conflicts", func() {
+			// Use a fake client (which implements WithWatch, unlike the envtest client) so the status
+			// patch can be intercepted. It holds the child snapshot so getLatestSnapshot() can re-read it.
+			scheme := runtime.NewScheme()
+			Expect(applicationapiv1alpha1.AddToScheme(scheme)).To(Succeed())
+			Expect(konfluxappapiv1alpha1.AddToScheme(scheme)).To(Succeed())
+			stored := hasCGSnapshot.DeepCopy()
+			baseClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(stored).
+				WithStatusSubresource(&applicationapiv1alpha1.Snapshot{}).
+				Build()
+
+			// Induce a single conflict on the first status patch so the deferred RetryOnConflict loop
+			// exercises getLatestSnapshot(), re-bases 'before', and retries the patch successfully.
+			conflicts := 0
+			conflictClient := interceptor.NewClient(baseClient, interceptor.Funcs{
+				SubResourcePatch: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					if subResourceName == "status" && conflicts == 0 {
+						conflicts++
+						return errors.NewConflict(
+							schema.GroupResource{Group: "appstudio.redhat.com", Resource: "snapshots"},
+							hasCGSnapshot.Name,
+							fmt.Errorf("induced conflict"),
+						)
+					}
+					return c.Status().Patch(ctx, obj, patch, opts...)
+				},
+			})
+
+			adapter = NewAdapter(ctx, stored.DeepCopy(), hasCompGroup, logger, loader.NewMockLoader(), conflictClient)
+			adapter.context = toolkit.GetMockedContext(ctx, []toolkit.MockData{
+				{
+					ContextKey: loader.ComponentGroupsContextKey,
+					Resource:   []konfluxv1beta2.ComponentGroup{},
+				},
+			})
+
+			result, err := adapter.EnsureParentSnapshotsExist()
+			Expect(err).ToNot(HaveOccurred())
+			Expect(result.CancelRequest).To(BeFalse())
+			Expect(result.RequeueRequest).To(BeFalse())
+
+			// The deferred patch should have hit exactly one conflict and then persisted the status.
+			Eventually(func() bool {
+				return conflicts == 1
+			}, time.Second*10).Should(BeTrue())
+			Eventually(func() bool {
+				latest := &applicationapiv1alpha1.Snapshot{}
+				err := baseClient.Get(ctx, types.NamespacedName{
+					Name: hasCGSnapshot.Name, Namespace: hasCGSnapshot.Namespace,
+				}, latest)
+				return err == nil && gitops.ParentSnapshotsCreated(latest)
+			}, time.Second*10).Should(BeTrue())
+		})
+
+		It("stops the retry loop when re-reading the latest snapshot fails after a conflict", func() {
+			scheme := runtime.NewScheme()
+			Expect(applicationapiv1alpha1.AddToScheme(scheme)).To(Succeed())
+			Expect(konfluxappapiv1alpha1.AddToScheme(scheme)).To(Succeed())
+			stored := hasCGSnapshot.DeepCopy()
+			baseClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(stored).
+				WithStatusSubresource(&applicationapiv1alpha1.Snapshot{}).
+				Build()
+
+			// Induce a conflict on the status patch and then fail the re-read, so getLatestSnapshot()
+			// returns an error and the deferred RetryOnConflict loop exits via 'return fetchErr'.
+			conflicts := 0
+			conflictClient := interceptor.NewClient(baseClient, interceptor.Funcs{
+				SubResourcePatch: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					if subResourceName == "status" {
+						conflicts++
+						return errors.NewConflict(
+							schema.GroupResource{Group: "appstudio.redhat.com", Resource: "snapshots"},
+							hasCGSnapshot.Name,
+							fmt.Errorf("induced conflict"),
+						)
+					}
+					return c.Status().Patch(ctx, obj, patch, opts...)
+				},
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*applicationapiv1alpha1.Snapshot); ok {
+						return fmt.Errorf("induced re-read failure")
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			})
+
+			adapter = NewAdapter(ctx, stored.DeepCopy(), hasCompGroup, logger, loader.NewMockLoader(), conflictClient)
+			adapter.context = toolkit.GetMockedContext(ctx, []toolkit.MockData{
+				{
+					ContextKey: loader.ComponentGroupsContextKey,
+					Resource:   []konfluxv1beta2.ComponentGroup{},
+				},
+			})
+
+			// The deferred patch failure is only logged, so EnsureParentSnapshotsExist still succeeds.
+			result, err := adapter.EnsureParentSnapshotsExist()
+			Expect(err).ToNot(HaveOccurred())
+			Expect(result.CancelRequest).To(BeFalse())
+			Expect(result.RequeueRequest).To(BeFalse())
+
+			// Exactly one patch attempt happened: the conflict triggered a re-read that failed, so
+			// RetryOnConflict exited without retrying.
+			Eventually(func() int {
+				return conflicts
+			}, time.Second*10).Should(Equal(1))
+		})
 	})
 })
 
@@ -7048,5 +7161,91 @@ var _ = Describe("Dependent scenarios snapshot adapter scheduling", Ordered, fun
 			Expect(ok).To(BeTrue())
 			Expect(detail.Status).To(Equal(intgteststat.IntegrationTestStatusPending))
 		})
+	})
+})
+
+var _ = Describe("getLatestSnapshot", func() {
+	// newScheme returns a scheme with both the appstudio.redhat.com and konflux-ci.dev Snapshot
+	// kinds registered so a fake client can serve either apiGroup.
+	newScheme := func() *runtime.Scheme {
+		scheme := runtime.NewScheme()
+		Expect(applicationapiv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(konfluxappapiv1alpha1.AddToScheme(scheme)).To(Succeed())
+		return scheme
+	}
+
+	It("re-reads a canonical (appstudio.redhat.com) Snapshot", func() {
+		stored := &applicationapiv1alpha1.Snapshot{
+			ObjectMeta: metav1.ObjectMeta{Name: "canonical-snapshot", Namespace: "default"},
+			Spec:       applicationapiv1alpha1.SnapshotSpec{Application: "test-app"},
+		}
+		fakeClient := fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(stored).Build()
+
+		adapter := &Adapter{
+			snapshot: stored.DeepCopy(),
+			client:   fakeClient,
+			context:  ctx,
+		}
+
+		latest, err := adapter.getLatestSnapshot()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(latest.Name).To(Equal("canonical-snapshot"))
+		Expect(latest.Spec.Application).To(Equal("test-app"))
+	})
+
+	It("re-reads a konflux-ci.dev Snapshot and converts it back to canonical", func() {
+		storedKonflux := &konfluxappapiv1alpha1.Snapshot{
+			ObjectMeta: metav1.ObjectMeta{Name: "konflux-snapshot", Namespace: "default"},
+			Spec:       konfluxappapiv1alpha1.SnapshotSpec{Application: "konflux-app"},
+		}
+		fakeClient := fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(storedKonflux).Build()
+
+		// The in-memory snapshot is tagged as originating from the konflux-ci.dev apiGroup so
+		// getLatestSnapshot routes the Get to the konflux Snapshot kind.
+		taggedSnapshot := &applicationapiv1alpha1.Snapshot{
+			TypeMeta:   metav1.TypeMeta{APIVersion: "konflux-ci.dev/v1alpha1", Kind: "Snapshot"},
+			ObjectMeta: metav1.ObjectMeta{Name: "konflux-snapshot", Namespace: "default"},
+		}
+
+		adapter := &Adapter{
+			snapshot: taggedSnapshot,
+			client:   fakeClient,
+			context:  ctx,
+		}
+
+		latest, err := adapter.getLatestSnapshot()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(latest.Name).To(Equal("konflux-snapshot"))
+		Expect(latest.Spec.Application).To(Equal("konflux-app"))
+		Expect(latest.APIVersion).To(Equal("konflux-ci.dev/v1alpha1"))
+	})
+
+	It("returns an error when the canonical Snapshot does not exist", func() {
+		fakeClient := fake.NewClientBuilder().WithScheme(newScheme()).Build()
+		adapter := &Adapter{
+			snapshot: &applicationapiv1alpha1.Snapshot{
+				ObjectMeta: metav1.ObjectMeta{Name: "missing", Namespace: "default"},
+			},
+			client:  fakeClient,
+			context: ctx,
+		}
+		_, err := adapter.getLatestSnapshot()
+		Expect(err).To(HaveOccurred())
+		Expect(errors.IsNotFound(err)).To(BeTrue())
+	})
+
+	It("returns an error when the konflux-ci.dev Snapshot does not exist", func() {
+		fakeClient := fake.NewClientBuilder().WithScheme(newScheme()).Build()
+		adapter := &Adapter{
+			snapshot: &applicationapiv1alpha1.Snapshot{
+				TypeMeta:   metav1.TypeMeta{APIVersion: "konflux-ci.dev/v1alpha1", Kind: "Snapshot"},
+				ObjectMeta: metav1.ObjectMeta{Name: "missing", Namespace: "default"},
+			},
+			client:  fakeClient,
+			context: ctx,
+		}
+		_, err := adapter.getLatestSnapshot()
+		Expect(err).To(HaveOccurred())
+		Expect(errors.IsNotFound(err)).To(BeTrue())
 	})
 })

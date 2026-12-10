@@ -20,6 +20,7 @@ package cache
 import (
 	"context"
 
+	konfluxapiv1alpha1 "github.com/konflux-ci/application-api/api/konflux/v1alpha1"
 	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
 	"github.com/konflux-ci/integration-service/api/v1beta2"
 
@@ -76,6 +77,17 @@ func SetupSnapshotCache(mgr ctrl.Manager) error {
 	}
 
 	return mgr.GetCache().IndexField(context.Background(), &applicationapiv1alpha1.Snapshot{},
+		"spec.application", snapshotIndexFunc)
+}
+
+// SetupKonfluxSnapshotCache adds a new index field to be able to search konflux-ci.dev Snapshots by Application.
+// TODO: remove when we remove support for the old apiGroup
+func SetupKonfluxSnapshotCache(mgr ctrl.Manager) error {
+	snapshotIndexFunc := func(obj client.Object) []string {
+		return []string{obj.(*konfluxapiv1alpha1.Snapshot).Spec.Application}
+	}
+
+	return mgr.GetCache().IndexField(context.Background(), &konfluxapiv1alpha1.Snapshot{},
 		"spec.application", snapshotIndexFunc)
 }
 

@@ -53,6 +53,9 @@ func NewStatusReportReconciler(client client.Client, logger *logr.Logger, scheme
 
 //+kubebuilder:rbac:groups=appstudio.redhat.com,resources=snapshots,verbs=get;list;watch
 //+kubebuilder:rbac:groups=appstudio.redhat.com,resources=snapshots/status,verbs=get
+// TODO: remove when we remove support for the old apiGroup
+//+kubebuilder:rbac:groups=konflux-ci.dev,resources=snapshots,verbs=get;list;watch
+//+kubebuilder:rbac:groups=konflux-ci.dev,resources=snapshots/status,verbs=get
 //+kubebuilder:rbac:groups=appstudio.redhat.com,resources=applications,verbs=get;list;watch
 //+kubebuilder:rbac:groups=appstudio.redhat.com,resources=applications/status,verbs=get
 //+kubebuilder:rbac:groups="",resources=secrets,verbs=get
