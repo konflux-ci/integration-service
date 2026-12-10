@@ -517,6 +517,30 @@ spec:
                   - type
                   type: object
                 type: array
+              forceFireReceipt:
+                description: |-
+                  ForceFireReceipt binds an in-flight forceFire action to its selected batch.
+                  It is controller-owned status rather than a GitOps-owned annotation.
+                properties:
+                  batchID:
+                    description: BatchID identifies the batch selected for the forceFire
+                      action.
+                    type: string
+                  disposition:
+                    description: Disposition records the terminal processing result
+                      for the action.
+                    type: string
+                  message:
+                    description: Message gives human-readable detail about the processing
+                      result.
+                    type: string
+                  request:
+                    description: Request identifies the forceFire action that owns
+                      this receipt.
+                    type: string
+                required:
+                - request
+                type: object
               lastValidationTime:
                 description: LastValidationTime is the timestamp of the last successful
                   validation of the nudge graph.

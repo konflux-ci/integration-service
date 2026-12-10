@@ -121,6 +121,7 @@ func setReceiptResult(receipt *v1beta2.ForceFireReceipt, result ForceFireResult)
 
 func sameForceFireRequest(observed, latest *v1beta2.NudgeConfig) bool {
 	return observed.UID == latest.UID &&
+		observed.Generation == latest.Generation &&
 		reflect.DeepEqual(observed.Spec.Actions, latest.Spec.Actions)
 }
 
@@ -179,7 +180,11 @@ func ProcessForceFireActionResult(ctx context.Context, c client.Client, nudgeCon
 			default:
 				_, batch := findForceFireBatch(latest.Status.ActiveBatches, action.Target, includePartial)
 				if batch == nil {
-					setReceiptResult(receipt, ForceFireResult{Disposition: ForceFireRejected, Message: fmt.Sprintf("no force-fireable batch for target %q", action.Target)})
+					if isBatchCompletedForTarget(latest.Status.ActiveBatches, action.Target) {
+						setReceiptResult(receipt, ForceFireResult{Disposition: ForceFireIgnored, Message: fmt.Sprintf("batch for target %q is already completed", action.Target)})
+					} else {
+						setReceiptResult(receipt, ForceFireResult{Disposition: ForceFireRejected, Message: fmt.Sprintf("no force-fireable batch for target %q", action.Target)})
+					}
 				} else if err := validateForceFireBatch(batch, includePartial); err != nil {
 					setReceiptResult(receipt, ForceFireResult{Disposition: ForceFireRejected, Message: err.Error()})
 				} else {
@@ -406,6 +411,7 @@ func ProcessFiringNudgeBatchesWithReader(ctx context.Context, c client.Client, r
 		}
 		original := latest.DeepCopy()
 		changed := false
+		unknownPipelineRuns := make([]string, 0)
 
 		for i := range latest.Status.ActiveBatches {
 			batch := &latest.Status.ActiveBatches[i]
@@ -424,13 +430,21 @@ func ProcessFiringNudgeBatchesWithReader(ctx context.Context, c client.Client, r
 					} else if !apierrors.IsNotFound(err) {
 						return fmt.Errorf("confirming nudge PipelineRun %q for batch %q: %w", batch.NudgePipelineRun, batch.BatchID, err)
 					} else {
-						batch.Message = fmt.Sprintf("nudge PipelineRun %s outcome is unknown after authoritative lookup", batch.NudgePipelineRun)
-						changed = true
+						message := fmt.Sprintf("nudge PipelineRun %s outcome is unknown after authoritative lookup", batch.NudgePipelineRun)
+						if batch.Message != message {
+							batch.Message = message
+							changed = true
+						}
+						unknownPipelineRuns = append(unknownPipelineRuns, batch.NudgePipelineRun)
 						continue
 					}
 				} else {
-					batch.Message = fmt.Sprintf("nudge PipelineRun %s outcome is unknown", batch.NudgePipelineRun)
-					changed = true
+					message := fmt.Sprintf("nudge PipelineRun %s outcome is unknown", batch.NudgePipelineRun)
+					if batch.Message != message {
+						batch.Message = message
+						changed = true
+					}
+					unknownPipelineRuns = append(unknownPipelineRuns, batch.NudgePipelineRun)
 					continue
 				}
 			}
@@ -483,11 +497,27 @@ func ProcessFiringNudgeBatchesWithReader(ctx context.Context, c client.Client, r
 			changed = true
 		}
 
+		if reconcilePipelineRunOutcomeUnknownCondition(latest, unknownPipelineRuns, metav1.Now()) {
+			changed = true
+		}
 		if !changed {
 			return nil
 		}
 		return c.Status().Patch(ctx, latest, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{}))
 	})
+}
+
+func reconcilePipelineRunOutcomeUnknownCondition(nudgeConfig *v1beta2.NudgeConfig, pipelineRuns []string, now metav1.Time) bool {
+	if len(pipelineRuns) == 0 {
+		return clearNudgeConfigCondition(nudgeConfig, v1beta2.NudgeConfigConditionPipelineRunOutcomeUnknown)
+	}
+	message := fmt.Sprintf("outcome is unknown for nudge PipelineRun(s): %s; investigate before retrying manually", strings.Join(pipelineRuns, ", "))
+	previous := meta.FindStatusCondition(nudgeConfig.Status.Conditions, v1beta2.NudgeConfigConditionPipelineRunOutcomeUnknown)
+	if previous != nil && previous.Status == metav1.ConditionTrue && previous.Reason == "PipelineRunMissing" && previous.Message == message {
+		return false
+	}
+	setNudgeConfigCondition(nudgeConfig, v1beta2.NudgeConfigConditionPipelineRunOutcomeUnknown, metav1.ConditionTrue, "PipelineRunMissing", message, now)
+	return true
 }
 
 func isRetryableBatchDeliveryError(err error) bool {
@@ -744,6 +774,17 @@ func findOrCreateAcceptingBatch(
 func isBatchFiringForTarget(batches []v1beta2.ActiveBatch, target string) bool {
 	for i := range batches {
 		if batches[i].Target == target && batches[i].Phase == v1beta2.BatchPhaseFiring {
+			return true
+		}
+	}
+	return false
+}
+
+// isBatchCompletedForTarget reports whether the retained batch for target has
+// already finished. A forceFire action must not reopen a completed delivery.
+func isBatchCompletedForTarget(batches []v1beta2.ActiveBatch, target string) bool {
+	for i := range batches {
+		if batches[i].Target == target && batches[i].Phase == v1beta2.BatchPhaseCompleted {
 			return true
 		}
 	}

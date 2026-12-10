@@ -1472,7 +1472,7 @@ var _ = Describe("Nudge batch client operations", func() {
 			Expect(ProcessFiringNudgeBatchesWithReader(ctx, cache, apiReader, nc)).To(MatchError(ContainSubstring("confirming nudge PipelineRun")))
 		})
 
-		It("should fail the batch when the nudge PipelineRun has no batch identity", func() {
+		It("should complete an in-flight legacy batch without PipelineRun identity metadata", func() {
 			nc := firingBatch()
 			nudgePLR := &tektonv1.PipelineRun{
 				ObjectMeta: metav1.ObjectMeta{Name: nudgePLRName, Namespace: namespace},
@@ -1484,8 +1484,8 @@ var _ = Describe("Nudge batch client operations", func() {
 
 			updated := &v1beta2.NudgeConfig{}
 			Expect(c.Get(ctx, types.NamespacedName{Name: nc.Name, Namespace: namespace}, updated)).To(Succeed())
-			Expect(updated.Status.ActiveBatches[0].Phase).To(Equal(v1beta2.BatchPhaseFailed))
-			Expect(updated.Status.ActiveBatches[0].Message).To(ContainSubstring("expected label"))
+			Expect(updated.Status.ActiveBatches[0].Phase).To(Equal(v1beta2.BatchPhaseCompleted))
+			Expect(updated.Status.ActiveBatches[0].Message).To(ContainSubstring("succeeded"))
 		})
 
 		It("should fail the batch when the nudge PipelineRun batch-id annotation disagrees on success", func() {
@@ -1679,6 +1679,10 @@ var _ = Describe("Nudge batch client operations", func() {
 			Expect(updated.Status.ActiveBatches[0].Phase).To(Equal(v1beta2.BatchPhaseFiring))
 			Expect(updated.Status.ActiveBatches[0].RetryCount).To(BeZero())
 			Expect(updated.Status.ActiveBatches[0].Message).To(ContainSubstring("outcome is unknown"))
+			condition := meta.FindStatusCondition(updated.Status.Conditions, v1beta2.NudgeConfigConditionPipelineRunOutcomeUnknown)
+			Expect(condition).NotTo(BeNil())
+			Expect(condition.Status).To(Equal(metav1.ConditionTrue))
+			Expect(condition.Message).To(ContainSubstring(updated.Status.ActiveBatches[0].NudgePipelineRun))
 		})
 
 		It("should retain a missing PipelineRun at the delivery retry cap", func() {

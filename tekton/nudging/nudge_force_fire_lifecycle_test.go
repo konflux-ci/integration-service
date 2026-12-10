@@ -214,12 +214,6 @@ func TestForceFireLifecycleReplacementSurvivesClearConflict(t *testing.T) {
 				t.Fatal(err)
 			}
 			latest := getForceFireConfig(t, c, nc)
-			if sameValue {
-				if latest.Spec.Actions != nil {
-					t.Fatal("did not consume unchanged action")
-				}
-				return
-			}
 			if latest.Spec.Actions == nil {
 				t.Fatal("cleared replacement action")
 			}
