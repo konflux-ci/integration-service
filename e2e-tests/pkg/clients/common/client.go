@@ -1,6 +1,10 @@
 package common
 
 import (
+	// TODO: remove the konfluxapiv1alpha1 import and its AddToScheme call below when the integration
+	// service creates konflux-ci.dev Snapshots by default. It is only needed so the e2e client can
+	// read/write Snapshots in the konflux-ci.dev apiGroup for the dual-serve tests.
+	konfluxapiv1alpha1 "github.com/konflux-ci/application-api/api/konflux/v1alpha1"
 	appstudioApi "github.com/konflux-ci/application-api/api/v1alpha1"
 	imagecontroller "github.com/konflux-ci/image-controller/api/v1alpha1"
 	konfluxv1beta2 "github.com/konflux-ci/integration-service/api/konflux/v1beta2"
@@ -32,6 +36,8 @@ var (
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(appstudioApi.AddToScheme(scheme))
+	// TODO: remove when the integration service creates konflux-ci.dev Snapshots by default.
+	utilruntime.Must(konfluxapiv1alpha1.AddToScheme(scheme))
 	utilruntime.Must(tekton.AddToScheme(scheme))
 	utilruntime.Must(release.AddToScheme(scheme))
 	utilruntime.Must(integrationservicev1beta2.AddToScheme(scheme))

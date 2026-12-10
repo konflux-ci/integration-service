@@ -17,9 +17,11 @@ limitations under the License.
 package v1beta2
 
 import (
+	konfluxapiv1alpha1 "github.com/konflux-ci/application-api/api/konflux/v1alpha1"
 	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
 	"github.com/konflux-ci/integration-service/gitops"
 	"github.com/konflux-ci/integration-service/helpers"
+	"github.com/konflux-ci/integration-service/pkg/conversion"
 	"github.com/konflux-ci/integration-service/pkg/keys"
 	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -43,10 +45,20 @@ import (
 var snapshotlog = logf.Log.WithName("snapshot-webhook")
 
 func SetupSnapshotWebhookWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewWebhookManagedBy(mgr).
+	if err := ctrl.NewWebhookManagedBy(mgr).
 		For(&applicationapiv1alpha1.Snapshot{}).
 		WithDefaulter(&SnapshotCustomDefaulter{}).
 		WithValidator(&SnapshotCustomValidator{Client: mgr.GetClient()}).
+		Complete(); err != nil {
+		return err
+	}
+
+	// Register the same webhooks for the konflux-ci.dev Snapshot kind.
+	// TODO: remove when we remove support for the old apiGroup
+	return ctrl.NewWebhookManagedBy(mgr).
+		For(&konfluxapiv1alpha1.Snapshot{}).
+		WithDefaulter(&KonfluxSnapshotCustomDefaulter{}).
+		WithValidator(&KonfluxSnapshotCustomValidator{Client: mgr.GetClient()}).
 		Complete()
 }
 
@@ -77,6 +89,13 @@ func (d *SnapshotCustomDefaulter) Default(ctx context.Context, obj runtime.Objec
 		return fmt.Errorf("expected a Snapshot object but got %T", obj)
 	}
 
+	defaultCanonicalSnapshot(snapshot)
+	return nil
+}
+
+// defaultCanonicalSnapshot applies the Snapshot defaulting logic (application/componentgroup labels)
+// to a canonical (appstudio.redhat.com) Snapshot object.
+func defaultCanonicalSnapshot(snapshot *applicationapiv1alpha1.Snapshot) {
 	// TODO: remove "application or" when we remove old application-specific code
 	snapshotlog.Info("Setting application or componentgroup label on Snapshot", "name", snapshot.GetName())
 
@@ -91,8 +110,6 @@ func (d *SnapshotCustomDefaulter) Default(ctx context.Context, obj runtime.Objec
 	}
 
 	snapshotlog.Info("Set application label", "snapshot", snapshot.GetName(), "application", snapshot.Spec.Application)
-
-	return nil
 }
 
 // ValidateCreate implements webhook.Validator so a webhook will be registered for the type
@@ -101,7 +118,10 @@ func (v *SnapshotCustomValidator) ValidateCreate(ctx context.Context, obj runtim
 	if !ok {
 		return nil, fmt.Errorf("expected a Snapshot object but got %T", obj)
 	}
+	return validateCanonicalSnapshotCreate(snapshot)
+}
 
+func validateCanonicalSnapshotCreate(snapshot *applicationapiv1alpha1.Snapshot) (admission.Warnings, error) {
 	snapshotlog.Info("Validating Snapshot upon creation", "name", snapshot.GetName())
 
 	const maxK8sNameLength = 63
@@ -129,7 +149,10 @@ func (v *SnapshotCustomValidator) ValidateUpdate(ctx context.Context, oldObj, ne
 	if !ok {
 		return nil, fmt.Errorf("expected a Snapshot object for newObj but got %T", newObj)
 	}
+	return validateCanonicalSnapshotUpdate(oldSnapshot, newSnapshot)
+}
 
+func validateCanonicalSnapshotUpdate(oldSnapshot, newSnapshot *applicationapiv1alpha1.Snapshot) (admission.Warnings, error) {
 	snapshotlog.Info("Validating Snapshot upon update", "name", newSnapshot.GetName())
 
 	// Check if components field has been modified
@@ -147,12 +170,16 @@ func (v *SnapshotCustomValidator) ValidateUpdate(ctx context.Context, oldObj, ne
 
 // ValidateDelete implements webhook.Validator so a webhook will be registered for the type
 func (v *SnapshotCustomValidator) ValidateDelete(ctx context.Context, obj runtime.Object) (admission.Warnings, error) {
-	var logger helpers.IntegrationLogger
-	logger.Logger = snapshotlog
 	snapshot, ok := obj.(*applicationapiv1alpha1.Snapshot)
 	if !ok {
 		return nil, fmt.Errorf("expected a Snapshot object but got %T", obj)
 	}
+	return v.validateCanonicalSnapshotDelete(ctx, snapshot)
+}
+
+func (v *SnapshotCustomValidator) validateCanonicalSnapshotDelete(ctx context.Context, snapshot *applicationapiv1alpha1.Snapshot) (admission.Warnings, error) {
+	var logger helpers.IntegrationLogger
+	logger.Logger = snapshotlog
 
 	snapshotlog.Info("Validating Snapshot upon deletion", "name", snapshot.GetName())
 	integrationPipelineList := &tektonv1.PipelineRunList{}
@@ -183,4 +210,75 @@ func (v *SnapshotCustomValidator) ValidateDelete(ctx context.Context, obj runtim
 	snapshotlog.Info("finalizer has been removed from integration pipelineRuns before deleting Snapshot", "snapshot.Namespace", snapshot.Namespace, "snapshot", snapshot.Name)
 
 	return nil, nil
+}
+
+// --- konflux-ci.dev Snapshot webhook handlers ---
+// These reuse the canonical (appstudio.redhat.com) validation and defaulting logic by converting
+// konflux-ci.dev Snapshots to the canonical type.
+// TODO: remove when we remove support for the old apiGroup
+
+// KonfluxSnapshotCustomDefaulter is a webhook handler and does not need deepcopy methods.
+// +k8s:deepcopy-gen=false
+type KonfluxSnapshotCustomDefaulter struct {
+	// no fields required at this time
+}
+
+// +kubebuilder:webhook:path=/mutate-konflux-ci-dev-v1alpha1-snapshot,mutating=true,failurePolicy=ignore,sideEffects=None,groups=konflux-ci.dev,resources=snapshots,verbs=create,versions=v1alpha1,name=mkonfluxsnapshot.kb.io,admissionReviewVersions=v1
+
+var _ webhook.CustomDefaulter = &KonfluxSnapshotCustomDefaulter{}
+
+func (d *KonfluxSnapshotCustomDefaulter) Default(ctx context.Context, obj runtime.Object) error {
+	konfluxSnapshot, ok := obj.(*konfluxapiv1alpha1.Snapshot)
+	if !ok {
+		return fmt.Errorf("expected a konflux-ci.dev Snapshot object but got %T", obj)
+	}
+
+	canonical := conversion.ConvertSnapshotNewToOld(*konfluxSnapshot)
+	defaultCanonicalSnapshot(&canonical)
+	// Only labels are mutated by defaulting; copy them back onto the konflux object.
+	konfluxSnapshot.Labels = canonical.Labels
+	return nil
+}
+
+// KonfluxSnapshotCustomValidator is a webhook handler and does not need deepcopy methods.
+// +k8s:deepcopy-gen=false
+type KonfluxSnapshotCustomValidator struct {
+	Client client.Client
+}
+
+// +kubebuilder:webhook:path=/validate-konflux-ci-dev-v1alpha1-snapshot,mutating=false,failurePolicy=fail,sideEffects=None,groups=konflux-ci.dev,resources=snapshots,verbs=create;update;delete,versions=v1alpha1,name=vkonfluxsnapshot.kb.io,admissionReviewVersions=v1
+
+var _ webhook.CustomValidator = &KonfluxSnapshotCustomValidator{}
+
+func (v *KonfluxSnapshotCustomValidator) ValidateCreate(ctx context.Context, obj runtime.Object) (admission.Warnings, error) {
+	konfluxSnapshot, ok := obj.(*konfluxapiv1alpha1.Snapshot)
+	if !ok {
+		return nil, fmt.Errorf("expected a konflux-ci.dev Snapshot object but got %T", obj)
+	}
+	canonical := conversion.ConvertSnapshotNewToOld(*konfluxSnapshot)
+	return validateCanonicalSnapshotCreate(&canonical)
+}
+
+func (v *KonfluxSnapshotCustomValidator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
+	oldKonfluxSnapshot, ok := oldObj.(*konfluxapiv1alpha1.Snapshot)
+	if !ok {
+		return nil, fmt.Errorf("expected a konflux-ci.dev Snapshot object for oldObj but got %T", oldObj)
+	}
+	newKonfluxSnapshot, ok := newObj.(*konfluxapiv1alpha1.Snapshot)
+	if !ok {
+		return nil, fmt.Errorf("expected a konflux-ci.dev Snapshot object for newObj but got %T", newObj)
+	}
+	oldCanonical := conversion.ConvertSnapshotNewToOld(*oldKonfluxSnapshot)
+	newCanonical := conversion.ConvertSnapshotNewToOld(*newKonfluxSnapshot)
+	return validateCanonicalSnapshotUpdate(&oldCanonical, &newCanonical)
+}
+
+func (v *KonfluxSnapshotCustomValidator) ValidateDelete(ctx context.Context, obj runtime.Object) (admission.Warnings, error) {
+	konfluxSnapshot, ok := obj.(*konfluxapiv1alpha1.Snapshot)
+	if !ok {
+		return nil, fmt.Errorf("expected a konflux-ci.dev Snapshot object but got %T", obj)
+	}
+	canonical := conversion.ConvertSnapshotNewToOld(*konfluxSnapshot)
+	appstudioValidator := &SnapshotCustomValidator{Client: v.Client}
+	return appstudioValidator.validateCanonicalSnapshotDelete(ctx, &canonical)
 }

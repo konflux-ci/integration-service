@@ -29,6 +29,14 @@ rules:
   - list
   - delete
 - apiGroups:
+  - konflux-ci.dev
+  resources:
+  - snapshots
+  verbs:
+  - get
+  - list
+  - delete
+- apiGroups:
   - ''
   resources:
   - namespaces

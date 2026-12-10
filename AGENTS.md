@@ -48,11 +48,15 @@ Each controller delegates to an **adapter** (`<controller_name>_adapter.go`) tha
 
 The service supports two parallel resource flows: **ComponentGroup** (new model) and **Application** (legacy, planned for deprecation). Controllers and adapters implement both flows side-by-side (e.g., `EnsureSnapshotExists` vs `EnsureSnapshotExistsApplication` in `buildpipeline_adapter.go`, `NewAdapter` vs `NewAdapterWithApplication` in `snapshot_adapter.go`). Any cross-cutting feature — tracing, metrics, annotations, error handling — **must cover both flows** until the Application model is fully removed. Key dual-path controllers include `buildpipeline`, `snapshot`, and `statusreport`. Look for `TODO: remove when we deprecate old application model` comments to identify Application-model code paths.
 
+There is a second, orthogonal dual dimension specific to **Snapshots**: they are dual-served across two apiGroups — the legacy `appstudio.redhat.com` and the new `konflux-ci.dev` (see `pkg/conversion/`). Internally the code operates on the canonical `appstudio.redhat.com` Snapshot type and converts `konflux-ci.dev` objects to/from it via `conversion.ConvertSnapshotNewToOld` / `ConvertSnapshotOldToNew`, tagging origin through TypeMeta (`conversion.IsKonfluxSnapshot`). Any Snapshot-related feature **must cover both apiGroup paths**: controllers must `Watches(&konfluxapiv1alpha1.Snapshot{}, ...)` and add a `Reconcile` fallback read for the new apiGroup, predicates must accept both object types, and writes must be routed back to the originating apiGroup. Look for `TODO: remove when we remove support for the old apiGroup` comments to identify apiGroup dual-serve code paths.
+
 ### Resource Loading
 
 `loader.ObjectLoader` centralizes all K8s Gets with error classification (retriable vs permanent) and KubeArchive fallback for deleted resources. A mock implementation exists for tests.
 
 The `ObjectLoader` interface is exported but internal to this service — no downstream repositories implement it. The interface includes an unexported sealing method (`objectLoader()`) that prevents external implementation. Adding new methods to `ObjectLoader` when new resource types need loading is expected and is not a breaking change. The corresponding mock in `loader/loader_mock.go` must be updated in the same PR.
+
+For Snapshots, the loader implements an **apiGroup fallback and merge-with-preference** pattern (`loader/loader.go`). Single-object Gets use `getSnapshotWithFallback`, which tries the `konflux-ci.dev` Snapshot first (converting it to the canonical type and tagging its origin via TypeMeta) and falls back to the `appstudio.redhat.com` Snapshot when the konflux one is not found or forbidden. List operations fetch Snapshots from both apiGroups and combine them with `mergeSnapshotsPreferKonflux`, which dedupes by namespace/name and prefers the `konflux-ci.dev` copy when the same Snapshot exists in both. New Snapshot loaders should reuse these helpers so both apiGroups are covered consistently.
 
 ### Additional Key Patterns
 
