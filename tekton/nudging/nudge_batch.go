@@ -179,7 +179,11 @@ func ProcessForceFireActionResult(ctx context.Context, c client.Client, nudgeCon
 			default:
 				_, batch := findForceFireBatch(latest.Status.ActiveBatches, action.Target, includePartial)
 				if batch == nil {
-					setReceiptResult(receipt, ForceFireResult{Disposition: ForceFireRejected, Message: fmt.Sprintf("no force-fireable batch for target %q", action.Target)})
+					if isBatchCompletedForTarget(latest.Status.ActiveBatches, action.Target) {
+						setReceiptResult(receipt, ForceFireResult{Disposition: ForceFireIgnored, Message: fmt.Sprintf("batch for target %q is already completed", action.Target)})
+					} else {
+						setReceiptResult(receipt, ForceFireResult{Disposition: ForceFireRejected, Message: fmt.Sprintf("no force-fireable batch for target %q", action.Target)})
+					}
 				} else if err := validateForceFireBatch(batch, includePartial); err != nil {
 					setReceiptResult(receipt, ForceFireResult{Disposition: ForceFireRejected, Message: err.Error()})
 				} else {
@@ -739,6 +743,17 @@ func findOrCreateAcceptingBatch(
 func isBatchFiringForTarget(batches []v1beta2.ActiveBatch, target string) bool {
 	for i := range batches {
 		if batches[i].Target == target && batches[i].Phase == v1beta2.BatchPhaseFiring {
+			return true
+		}
+	}
+	return false
+}
+
+// isBatchCompletedForTarget reports whether the retained batch for target has
+// already finished. A forceFire action must not reopen a completed delivery.
+func isBatchCompletedForTarget(batches []v1beta2.ActiveBatch, target string) bool {
+	for i := range batches {
+		if batches[i].Target == target && batches[i].Phase == v1beta2.BatchPhaseCompleted {
 			return true
 		}
 	}
