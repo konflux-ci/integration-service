@@ -773,6 +773,21 @@ var _ = Describe("Nudge batch firing integration", func() {
 		Expect(batch.Message).To(ContainSubstring("outcome is unknown"))
 	})
 
+	It("retains a missing firing PipelineRun as unknown without an authoritative reader", func() {
+		buildPLR := buildPLRWithResults("missing-plr-no-reader-build")
+		nudgeConfig := dueBatchNudgeConfig(buildPLR.Name)
+		batch := &nudgeConfig.Status.ActiveBatches[0]
+		batch.Phase = v1beta2.BatchPhaseFiring
+		c := batchFireClient(nudgeConfig, buildPLR)
+
+		Expect(ProcessFiringNudgeBatchesWithReader(ctx, c, nil, nudgeConfig)).To(Succeed())
+
+		updated := &v1beta2.NudgeConfig{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(nudgeConfig), updated)).To(Succeed())
+		Expect(updated.Status.ActiveBatches[0].Phase).To(Equal(v1beta2.BatchPhaseFiring))
+		Expect(updated.Status.ActiveBatches[0].Message).To(ContainSubstring("outcome is unknown"))
+	})
+
 	It("fails an all-failed batch with a deleted PipelineRun and continues processing later batches", func() {
 		now := metav1.Now()
 		completedName := BatchedNudgePipelineRunName("later-completed", 0)
