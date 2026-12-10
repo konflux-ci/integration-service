@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package v1beta2 contains the ComponentGroup and NudgeConfig API types.
+// Package v1beta2 contains the ComponentGroup, NudgeConfig, and IntegrationTestScenario API types.
 // +kubebuilder:object:generate=true
 // +groupName=konflux-ci.dev
 package v1beta2

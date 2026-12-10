@@ -50,14 +50,24 @@ func SetupIntegrationTestScenarioWebhookWithManager(mgr ctrl.Manager) error {
 	// typically created right after its Application, and the informer-backed cache
 	// may not have observed the Application yet, turning a valid create into a
 	// hard denial ("could not find application ...").
-	defaulter := &IntegrationTestScenarioCustomDefaulter{
-		DefaultResolverRefResourceKind: "pipeline",
-		apiReader:                      mgr.GetAPIReader(),
+	apiReader := mgr.GetAPIReader()
+	if err := ctrl.NewWebhookManagedBy(mgr).
+		For(&v1beta2.IntegrationTestScenario{}).
+		WithDefaulter(&IntegrationTestScenarioCustomDefaulter{
+			DefaultResolverRefResourceKind: "pipeline",
+			apiReader:                      apiReader,
+		}).
+		WithValidator(&IntegrationTestScenarioCustomValidator{}).
+		Complete(); err != nil {
+		return err
 	}
 	return ctrl.NewWebhookManagedBy(mgr).
-		For(&v1beta2.IntegrationTestScenario{}).
-		WithDefaulter(defaulter).
-		WithValidator(&IntegrationTestScenarioCustomValidator{}).
+		For(&konfluxv1beta2.IntegrationTestScenario{}).
+		WithDefaulter(&KonfluxIntegrationTestScenarioCustomDefaulter{
+			DefaultResolverRefResourceKind: "pipeline",
+			apiReader:                      apiReader,
+		}).
+		WithValidator(&KonfluxIntegrationTestScenarioCustomValidator{}).
 		Complete()
 }
 
@@ -93,38 +103,38 @@ func (v *IntegrationTestScenarioCustomValidator) ValidateCreate(ctx context.Cont
 		return nil, fmt.Errorf("owner reference not set for scenario '%s' in namespace '%s'", scenario.Name, scenario.Namespace)
 	}
 
-	return nil, validateIntegrationTestScenario(scenario)
+	return nil, validateIntegrationTestScenario(scenario.Name, &scenario.Spec)
 }
 
 // validateIntegrationTestScenario runs all validations shared by create and update operations.
-func validateIntegrationTestScenario(scenario *v1beta2.IntegrationTestScenario) error {
+func validateIntegrationTestScenario(name string, spec *konfluxv1beta2.IntegrationTestScenarioSpec) error {
 	// Validate that exactly one of application or componentGroup is specified
-	if err := validateOwnerField(scenario); err != nil {
+	if err := validateOwnerField(spec); err != nil {
 		return err
 	}
 
-	if err := validateScenarioName(scenario); err != nil {
+	if err := validateScenarioName(name); err != nil {
 		return err
 	}
 
-	if err := validateNoUserSuppliedSnapshotParam(scenario); err != nil {
+	if err := validateNoUserSuppliedSnapshotParam(spec); err != nil {
 		return err
 	}
 
-	if err := validateGitResolverParams(scenario); err != nil {
+	if err := validateGitResolverParams(spec); err != nil {
 		return err
 	}
 
-	integrationtestscenariolog.Info("Validated name and params for scenario", "name", scenario.Name)
+	integrationtestscenariolog.Info("Validated name and params for scenario", "name", name)
 
 	return nil
 }
 
 // validateScenarioName ensures the scenario name conforms to the DNS-1035 label format.
-func validateScenarioName(scenario *v1beta2.IntegrationTestScenario) error {
+func validateScenarioName(name string) error {
 	// We use the DNS-1035 format for application names, so ensure it conforms to that specification
-	if len(validation.IsDNS1035Label(scenario.Name)) != 0 {
-		return field.Invalid(field.NewPath("metadata").Child("name"), scenario.Name,
+	if len(validation.IsDNS1035Label(name)) != 0 {
+		return field.Invalid(field.NewPath("metadata").Child("name"), name,
 			"an IntegrationTestScenario resource name must start with a lower case "+
 				"alphabetical character, be under 63 characters, and can only consist "+
 				"of lower case alphanumeric characters or '-'")
@@ -134,9 +144,9 @@ func validateScenarioName(scenario *v1beta2.IntegrationTestScenario) error {
 }
 
 // validateNoUserSuppliedSnapshotParam ensures the SNAPSHOT param is not manually defined.
-func validateNoUserSuppliedSnapshotParam(scenario *v1beta2.IntegrationTestScenario) error {
+func validateNoUserSuppliedSnapshotParam(spec *konfluxv1beta2.IntegrationTestScenarioSpec) error {
 	// see stoneintg-896
-	for _, param := range scenario.Spec.Params {
+	for _, param := range spec.Params {
 		if param.Name == "SNAPSHOT" {
 			errString := "an IntegrationTestScenario resource should not have the SNAPSHOT " +
 				"param manually defined because it will be atomatically generated " +
@@ -150,8 +160,8 @@ func validateNoUserSuppliedSnapshotParam(scenario *v1beta2.IntegrationTestScenar
 }
 
 // validateGitResolverParams validates git resolver param combinations and values.
-func validateGitResolverParams(scenario *v1beta2.IntegrationTestScenario) error {
-	if scenario.Spec.ResolverRef.Resolver != "git" {
+func validateGitResolverParams(spec *konfluxv1beta2.IntegrationTestScenarioSpec) error {
+	if spec.ResolverRef.Resolver != "git" {
 		return nil
 	}
 
@@ -160,7 +170,7 @@ func validateGitResolverParams(scenario *v1beta2.IntegrationTestScenario) error 
 	orgResolverExist := false
 	var paramErrors error
 
-	for _, gitResolverParam := range scenario.Spec.ResolverRef.Params {
+	for _, gitResolverParam := range spec.ResolverRef.Params {
 		if gitResolverParam.Name == "url" && gitResolverParam.Value != "" {
 			urlResolverExist = true
 		}
@@ -183,13 +193,13 @@ func validateGitResolverParams(scenario *v1beta2.IntegrationTestScenario) error 
 
 	if urlResolverExist {
 		if repoResolverExist || orgResolverExist {
-			return field.Invalid(field.NewPath("Spec").Child("ResolverRef").Child("Params"), scenario.Spec.ResolverRef.Params,
+			return field.Invalid(field.NewPath("Spec").Child("ResolverRef").Child("Params"), spec.ResolverRef.Params,
 				"an IntegrationTestScenario resource can only have one of the gitResolver parameters,"+
 					"either url or repo (with org), but not both.")
 		}
 	} else {
 		if !repoResolverExist || !orgResolverExist {
-			return field.Invalid(field.NewPath("Spec").Child("ResolverRef").Child("Params"), scenario.Spec.ResolverRef.Params,
+			return field.Invalid(field.NewPath("Spec").Child("ResolverRef").Child("Params"), spec.ResolverRef.Params,
 				"IntegrationTestScenario is invalid: missing mandatory repo or org parameters."+
 					"If both are absent, a valid url is highly recommended.")
 		}
@@ -199,13 +209,13 @@ func validateGitResolverParams(scenario *v1beta2.IntegrationTestScenario) error 
 }
 
 // validateOwnerField ensures exactly one of application or componentGroup is specified
-func validateOwnerField(scenario *v1beta2.IntegrationTestScenario) error {
-	hasApplication := scenario.Spec.Application != ""
-	hasComponentGroup := scenario.Spec.ComponentGroup != ""
+func validateOwnerField(spec *konfluxv1beta2.IntegrationTestScenarioSpec) error {
+	hasApplication := spec.Application != ""
+	hasComponentGroup := spec.ComponentGroup != ""
 
 	if hasApplication && hasComponentGroup {
 		return field.Invalid(field.NewPath("spec"),
-			fmt.Sprintf("application=%s, componentGroup=%s", scenario.Spec.Application, scenario.Spec.ComponentGroup),
+			fmt.Sprintf("application=%s, componentGroup=%s", spec.Application, spec.ComponentGroup),
 			"exactly one of 'application' or 'componentGroup' must be specified, not both")
 	}
 
@@ -269,7 +279,7 @@ func (v *IntegrationTestScenarioCustomValidator) ValidateUpdate(ctx context.Cont
 
 	integrationtestscenariolog.Info("Validating IntegrationTestScenario upon update", "name", scenario.GetName())
 
-	return nil, validateIntegrationTestScenario(scenario)
+	return nil, validateIntegrationTestScenario(scenario.Name, &scenario.Spec)
 }
 
 // ValidateDelete implements webhook.Validator so a webhook will be registered for the type
@@ -288,26 +298,26 @@ func (d *IntegrationTestScenarioCustomDefaulter) Default(ctx context.Context, ob
 		return fmt.Errorf("expected an IntegrationTestScenario but got %T", obj)
 	}
 
-	err := addOwnerReference(scenario, d.apiReader)
+	err := addOwnerReference(scenario, &scenario.Spec, d.apiReader)
 	if err != nil {
 		return err
 	}
 
-	d.applyDefaults(scenario)
+	applyResolverKindDefault(scenario.GetName(), &scenario.Spec, d.DefaultResolverRefResourceKind)
 	return nil
 }
 
-func addOwnerReference(scenario *v1beta2.IntegrationTestScenario, c client.Reader) error {
-	if len(scenario.OwnerReferences) == 0 && scenario.DeletionTimestamp.IsZero() {
+func addOwnerReference(obj metav1.Object, spec *konfluxv1beta2.IntegrationTestScenarioSpec, c client.Reader) error {
+	if len(obj.GetOwnerReferences()) == 0 && obj.GetDeletionTimestamp().IsZero() {
 		var ownerReference metav1.OwnerReference
 
-		if scenario.HasApplication() {
+		if spec.Application != "" {
 			// Set owner reference to Application
 			application := applicationapiv1alpha1.Application{}
-			err := c.Get(context.Background(), types.NamespacedName{Name: scenario.Spec.Application, Namespace: scenario.Namespace}, &application)
+			err := c.Get(context.Background(), types.NamespacedName{Name: spec.Application, Namespace: obj.GetNamespace()}, &application)
 			if err != nil {
 				if k8serrors.IsNotFound(err) {
-					return fmt.Errorf("could not find application '%s' in namespace '%s'", scenario.Spec.Application, scenario.Namespace)
+					return fmt.Errorf("could not find application '%s' in namespace '%s'", spec.Application, obj.GetNamespace())
 				}
 				return err
 			}
@@ -323,13 +333,13 @@ func addOwnerReference(scenario *v1beta2.IntegrationTestScenario, c client.Reade
 				BlockOwnerDeletion: ptr.To(false),
 				Controller:         ptr.To(false),
 			}
-		} else if scenario.HasComponentGroup() {
+		} else if spec.ComponentGroup != "" {
 			// Set owner reference to ComponentGroup
 			componentGroup := konfluxv1beta2.ComponentGroup{}
-			err := c.Get(context.Background(), types.NamespacedName{Name: scenario.Spec.ComponentGroup, Namespace: scenario.Namespace}, &componentGroup)
+			err := c.Get(context.Background(), types.NamespacedName{Name: spec.ComponentGroup, Namespace: obj.GetNamespace()}, &componentGroup)
 			if err != nil {
 				if k8serrors.IsNotFound(err) {
-					return fmt.Errorf("could not find componentGroup '%s' in namespace '%s'", scenario.Spec.ComponentGroup, scenario.Namespace)
+					return fmt.Errorf("could not find componentGroup '%s' in namespace '%s'", spec.ComponentGroup, obj.GetNamespace())
 				}
 				return err
 			}
@@ -342,17 +352,79 @@ func addOwnerReference(scenario *v1beta2.IntegrationTestScenario, c client.Reade
 				Controller:         ptr.To(false),
 			}
 		} else {
-			return fmt.Errorf("scenario '%s' must specify either application or componentGroup", scenario.Name)
+			return fmt.Errorf("scenario '%s' must specify either application or componentGroup", obj.GetName())
 		}
 
-		scenario.SetOwnerReferences(append(scenario.GetOwnerReferences(), ownerReference))
+		obj.SetOwnerReferences(append(obj.GetOwnerReferences(), ownerReference))
 	}
 	return nil
 }
 
-func (d *IntegrationTestScenarioCustomDefaulter) applyDefaults(scenario *v1beta2.IntegrationTestScenario) {
-	integrationtestscenariolog.Info("Applying default resolver type", "name", scenario.GetName())
-	if scenario.Spec.ResolverRef.ResourceKind == "" {
-		scenario.Spec.ResolverRef.ResourceKind = d.DefaultResolverRefResourceKind
+func applyResolverKindDefault(name string, spec *konfluxv1beta2.IntegrationTestScenarioSpec, kind string) {
+	integrationtestscenariolog.Info("Applying default resolver type", "name", name)
+	if spec.ResolverRef.ResourceKind == "" {
+		spec.ResolverRef.ResourceKind = kind
 	}
+}
+
+// KonfluxIntegrationTestScenarioCustomValidator validates konflux-ci.dev IntegrationTestScenarios.
+// +k8s:deepcopy-gen=false
+type KonfluxIntegrationTestScenarioCustomValidator struct{}
+
+// +kubebuilder:webhook:path=/validate-konflux-ci-dev-v1beta2-integrationtestscenario,mutating=false,failurePolicy=fail,sideEffects=None,groups=konflux-ci.dev,resources=integrationtestscenarios,verbs=create;update;delete,versions=v1beta2,name=vkonfluxintegrationtestscenario.kb.io,admissionReviewVersions=v1
+
+var _ webhook.CustomValidator = &KonfluxIntegrationTestScenarioCustomValidator{}
+
+// ValidateCreate implements webhook.CustomValidator.
+func (v *KonfluxIntegrationTestScenarioCustomValidator) ValidateCreate(ctx context.Context, obj runtime.Object) (admission.Warnings, error) {
+	scenario, ok := obj.(*konfluxv1beta2.IntegrationTestScenario)
+	if !ok {
+		return nil, fmt.Errorf("expected a IntegrationTestScenario object but got %T", obj)
+	}
+	integrationtestscenariolog.Info("Validating IntegrationTestScenario upon creation", "name", scenario.GetName())
+	if ref := scenario.GetOwnerReferences(); len(ref) == 0 {
+		integrationtestscenariolog.Info("Owner reference not set for scenario", "name", scenario.Name)
+		return nil, fmt.Errorf("owner reference not set for scenario '%s' in namespace '%s'", scenario.Name, scenario.Namespace)
+	}
+	return nil, validateIntegrationTestScenario(scenario.Name, &scenario.Spec)
+}
+
+// ValidateUpdate implements webhook.CustomValidator.
+func (v *KonfluxIntegrationTestScenarioCustomValidator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
+	scenario, ok := newObj.(*konfluxv1beta2.IntegrationTestScenario)
+	if !ok {
+		return nil, fmt.Errorf("expected a IntegrationTestScenario object but got %T", newObj)
+	}
+	integrationtestscenariolog.Info("Validating IntegrationTestScenario upon update", "name", scenario.GetName())
+	return nil, validateIntegrationTestScenario(scenario.Name, &scenario.Spec)
+}
+
+// ValidateDelete implements webhook.CustomValidator.
+func (v *KonfluxIntegrationTestScenarioCustomValidator) ValidateDelete(ctx context.Context, obj runtime.Object) (admission.Warnings, error) {
+	return nil, nil
+}
+
+// KonfluxIntegrationTestScenarioCustomDefaulter defaults konflux-ci.dev IntegrationTestScenarios.
+// +k8s:deepcopy-gen=false
+type KonfluxIntegrationTestScenarioCustomDefaulter struct {
+	DefaultResolverRefResourceKind string
+	apiReader                      client.Reader
+}
+
+// +kubebuilder:webhook:path=/mutate-konflux-ci-dev-v1beta2-integrationtestscenario,mutating=true,failurePolicy=ignore,sideEffects=None,groups=konflux-ci.dev,resources=integrationtestscenarios,verbs=create;update;delete,versions=v1beta2,name=dkonfluxintegrationtestscenario.kb.io,admissionReviewVersions=v1
+
+var _ webhook.CustomDefaulter = &KonfluxIntegrationTestScenarioCustomDefaulter{}
+
+// Default implements webhook.CustomDefaulter.
+func (d *KonfluxIntegrationTestScenarioCustomDefaulter) Default(ctx context.Context, obj runtime.Object) error {
+	integrationtestscenariolog.Info("In Default() function", "object", obj)
+	scenario, ok := obj.(*konfluxv1beta2.IntegrationTestScenario)
+	if !ok {
+		return fmt.Errorf("expected an IntegrationTestScenario but got %T", obj)
+	}
+	if err := addOwnerReference(scenario, &scenario.Spec, d.apiReader); err != nil {
+		return err
+	}
+	applyResolverKindDefault(scenario.GetName(), &scenario.Spec, d.DefaultResolverRefResourceKind)
+	return nil
 }

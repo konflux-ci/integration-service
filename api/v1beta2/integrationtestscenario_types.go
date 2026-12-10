@@ -36,47 +36,17 @@ const (
 	FinallyTimeoutAnnotation = TestLabelPrefix + "/finally_timeout"
 )
 
-// IntegrationTestScenarioSpec defines the desired state of IntegrationScenario
-// Exactly one of Application or ComponentGroup must be specified.
-type IntegrationTestScenarioSpec struct {
-	// Application that's associated with the IntegrationTestScenario.
-	// Mutually exclusive with ComponentGroup - exactly one must be specified.
-	// +kubebuilder:validation:Pattern=^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-	// +optional
-	Application string `json:"application,omitempty"`
-	// ComponentGroup that's associated with the IntegrationTestScenario.
-	// Mutually exclusive with Application - exactly one must be specified.
-	// +kubebuilder:validation:Pattern=^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-	// +optional
-	ComponentGroup string `json:"componentGroup,omitempty"`
-	// Tekton Resolver where to store the Tekton resolverRef trigger Tekton pipeline used to refer to a Pipeline or Task in a remote location like a git repo.
-	// +required
-	ResolverRef ResolverRef `json:"resolverRef"`
-	// Params to pass to the pipeline
-	Params []PipelineParameter `json:"params,omitempty"`
-	// Contexts where this IntegrationTestScenario can be applied, for specific component for example
-	Contexts []TestContext `json:"contexts,omitempty"`
-	// List of IntegrationTestScenario which are blocked by the successful completion of this IntegrationTestScenario
-	Dependents []string `json:"dependents,omitempty"`
-}
-
-// IntegrationTestScenarioStatus defines the observed state of IntegrationTestScenario described by conditions
-type IntegrationTestScenarioStatus struct {
-	Conditions []metav1.Condition `json:"conditions"`
-}
-
-// PipelineParameter contains the name and values of a Tekton Pipeline parameter, used by IntegrationTestScenarioSpec Params
-type PipelineParameter struct {
-	Name   string   `json:"name"`
-	Value  string   `json:"value,omitempty"`
-	Values []string `json:"values,omitempty"`
-}
-
-// TestContext contains the name and values of a Test context, used by IntegrationTestScenarioSpec Contexts
-type TestContext struct {
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-}
+// Spec and parameter types are shared with the konflux-ci.dev root type so the
+// two CRDs stay on one schema. The root types stay distinct so each group has
+// its own GVK.
+type (
+	IntegrationTestScenarioSpec   = konfluxv1beta2.IntegrationTestScenarioSpec
+	IntegrationTestScenarioStatus = konfluxv1beta2.IntegrationTestScenarioStatus
+	PipelineParameter             = konfluxv1beta2.PipelineParameter
+	TestContext                   = konfluxv1beta2.TestContext
+	ResolverRef                   = konfluxv1beta2.ResolverRef
+	ResolverParameter             = konfluxv1beta2.ResolverParameter
+)
 
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:shortName=its
@@ -121,28 +91,6 @@ type IntegrationTestScenarioList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []IntegrationTestScenario `json:"items"`
 }
-
-// Tekton Resolver where to store the Tekton resolverRef trigger Tekton pipeline used to refer to a Pipeline or Task in a remote location like a git repo.
-// +required
-type ResolverRef struct {
-	// Resolver is the name of the resolver that should perform resolution of the referenced Tekton resource, such as "git" or "bundle"..
-	// +required
-	Resolver string `json:"resolver"`
-	// Params contains the parameters used to identify the
-	// referenced Tekton resource. Example entries might include
-	// "repo" or "path" but the set of params ultimately depends on
-	// the chosen resolver.
-	// +required
-	Params []ResolverParameter `json:"params"`
-	// ResourceKind defines the kind of resource being resolved. It can either
-	// be "pipeline" or "pipelinerun" but defaults to "pipeline" if no value is
-	// set
-	// +optional
-	ResourceKind string `json:"resourceKind"`
-}
-
-// ResolverParameter contains the name and values used to identify the referenced Tekton resource
-type ResolverParameter = konfluxv1beta2.ResolverParameter
 
 func init() {
 	SchemeBuilder.Register(&IntegrationTestScenario{}, &IntegrationTestScenarioList{})
