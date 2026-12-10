@@ -222,7 +222,7 @@ func (a *Adapter) EnsureNudgePipelineRunsExist() (controller.OperationResult, er
 	immediateTargetNames, batchedTargetNames := nudgeTargetNamesForPipelineRun(nudgeConfig, componentName, a.pipelineRun)
 
 	if len(immediateTargetNames) == 0 && len(batchedTargetNames) == 0 {
-		_ = tekton.AnnotateBuildPipelineRun(a.context, a.pipelineRun, tektonconsts.NudgeProcessedAnnotation, "no-matching-edges", a.client)
+		_ = tekton.AnnotateBuildPipelineRun(a.context, a.pipelineRun, tektonconsts.NudgeProcessedAnnotation, tektonconsts.NudgeSkipNoMatchingEdges, a.client)
 		return controller.ContinueProcessing()
 	}
 
@@ -260,14 +260,14 @@ func (a *Adapter) EnsureNudgePipelineRunsExist() (controller.OperationResult, er
 
 	if len(immediateComponents) == 0 && len(batchedComponents) == 0 {
 		a.logger.Info("No valid nudge target components found")
-		_ = tekton.AnnotateBuildPipelineRun(a.context, a.pipelineRun, tektonconsts.NudgeProcessedAnnotation, "no-valid-targets", a.client)
+		_ = tekton.AnnotateBuildPipelineRun(a.context, a.pipelineRun, tektonconsts.NudgeProcessedAnnotation, tektonconsts.NudgeSkipNoValidTargets, a.client)
 		return controller.ContinueProcessing()
 	}
 
 	buildResult, err := nudging.ExtractBuildResultForNudging(a.pipelineRun, component)
 	if err != nil {
 		a.logger.Error(err, "Failed to extract build result for nudging, skipping")
-		_ = tekton.AnnotateBuildPipelineRun(a.context, a.pipelineRun, tektonconsts.NudgeProcessedAnnotation, "build-result-error", a.client)
+		_ = tekton.AnnotateBuildPipelineRun(a.context, a.pipelineRun, tektonconsts.NudgeProcessedAnnotation, tektonconsts.NudgeSkipBuildResultError, a.client)
 		return controller.ContinueProcessing()
 	}
 
@@ -342,7 +342,7 @@ func (a *Adapter) EnsureNudgePipelineRunsExist() (controller.OperationResult, er
 	imageRepoHost, imageRepoUser, imageRepoPwd, err := nudging.GetImageRegistryCredentials(a.context, a.client, a.loader, component, saName)
 	if err != nil {
 		a.logger.Error(err, "Failed to get image registry credentials for nudging, skipping")
-		_ = tekton.AnnotateBuildPipelineRun(a.context, a.pipelineRun, tektonconsts.NudgeProcessedAnnotation, "credentials-error", a.client)
+		_ = tekton.AnnotateBuildPipelineRun(a.context, a.pipelineRun, tektonconsts.NudgeProcessedAnnotation, tektonconsts.NudgeSkipCredentialsError, a.client)
 		// No further work will happen for this build PLR; release the finalizer added above.
 		if err := h.RemoveFinalizerFromPipelineRun(a.context, a.client, a.logger, a.pipelineRun, h.NudgePipelineRunFinalizer); err != nil && !clienterrors.IsNotFound(err) {
 			return controller.RequeueWithError(err)
@@ -392,9 +392,9 @@ func (a *Adapter) EnsureNudgePipelineRunsExist() (controller.OperationResult, er
 	undeliveredComponents := undeliveredNudgeComponents(immediateComponents, githubCredsErr, targets)
 
 	if len(targets) == 0 {
-		processedValue := "no-credentials"
+		processedValue := tektonconsts.NudgeSkipNoCredentials
 		if githubCredsErr != nil {
-			processedValue = "credentials-unavailable"
+			processedValue = tektonconsts.NudgeSkipCredentialsUnavailable
 		}
 		a.logger.Info("No nudge targets with resolved credentials found", "reason", processedValue)
 		_ = tekton.AnnotateBuildPipelineRun(a.context, a.pipelineRun, tektonconsts.NudgeProcessedAnnotation, processedValue, a.client)

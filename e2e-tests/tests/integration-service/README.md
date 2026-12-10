@@ -28,7 +28,7 @@ This suite verifies the reporting of integration test statuses to GitLab Merge R
 - `https://github.com/konflux-ci/integration-examples`
 
 ### 4. E2E Tests within `forgejo-integration-reporting.go`
-This suite verifies the reporting of integration test statuses to Forgejo merge requests on Codeberg (same overall flow as the GitLab MR status-reporting suite). Each run migrates a fresh repository from the shared template so webhooks and secrets do not collide across parallel jobs. It checks commit status, MR comments, merge, and a follow-up push PipelineRun.
+This suite verifies the reporting of integration test statuses to Forgejo merge requests on Codeberg (same overall flow as the GitLab MR status-reporting suite). Each run migrates a fresh repository from the shared template so webhooks and secrets do not collide across parallel jobs. It checks commit status and MR comments, and simulates push events by applying a prebuilt push PipelineRun.
 
 **Repositories:**
 - `https://codeberg.org/konflux-qe/konflux-test-integration` (template; per-run clone)
@@ -57,45 +57,41 @@ Happy path testing describes tests that focus on the most common scenarios while
 
 ### 1. Happy Path Tests within `integration.go`
 Checkpoints:
-- Testing for successful creation of applications and components.
-- Verifying that the per-component `its-pipeline-<component>` ServiceAccount and its RoleBinding are created and owned by the Component.
-- Checking if the BuildPipelineRun is successfully triggered, contains the finalizer, and was completed.
-- Asserting the signing of BuildPipelineRun.
-- Validating the successful creation of a Snapshot, and removal of finalizer from BuildPipelineRun.
+- Testing for successful creation of applications and components (via `CreateComponentWithoutPACMergeRequest`, so no PaC merge request or branches are created).
+- Applying a pre-built Build PipelineRun from a pre-built OCI artifact instead of triggering an on-cluster build.
+- Asserting the signing of the pre-built Build PipelineRun.
+- Validating the successful creation of a Snapshot, and removal of the finalizer from the Build PipelineRun.
 - Verifying that all Integration PipelineRuns finished successfully.
 - Verifying that the Integration PipelineRun of a scenario that sets the `component-service-account` annotation to `true` runs as `its-pipeline-<component>` without the `service-account-fallback` annotation.
 - Verifying that a scenario without that annotation runs the same component Snapshot as `konflux-integration-runner` without the `image-url` and `image-digest` params.
 - Verifying that the Integration PipelineRun of such a scenario for a component Snapshot whose component has no ImageRepository runs as `konflux-integration-runner` with the `service-account-fallback` annotation set to `no-push-secret`.
+- Verifying the Integration PipelineRun runs as the per-component `its-pipeline-<component>` ServiceAccount with the component image params, that the ServiceAccount has the image push secret, and that the ServiceAccount and its RoleBinding are owned by the Component and the RoleBinding references the expected integration pipeline ClusterRole.
 - Checking that the status of integration tests was reported to the Snapshot.
 - Checking that a snapshot gets successfully marked as 'passed' or 'failed' after all Integration PipelineRuns finished.
 - Handling of Skipped Integration Tests.
-- Creating a related PR after Build PipelineRun completion for components with custom branches.
 - Creating a new IntegrationTestScenario that is expected to pass.
 - Updating the Snapshot with a re-run label for the new scenario.
 - Validating that a new Integration PLR is created and finished.
 - Asserting that the Snapshot doesn't contain the re-run label, and contains the name of the re-triggered PipelineRun.
-- Validating that a new Snapshot is created after push events.
-- Validating the Global Candidate is updated.
+- Applying a pre-built push Build PipelineRun and validating that a new Snapshot is created for the push event.
+- Validating the Global Candidate is updated after the push event.
 - Validating the successful creation of a Release.
 - Verifying that deleting the Component removes its `its-pipeline-<component>` ServiceAccount and RoleBinding.
 - Checking for the creation of a Release Plan.
-- Asserting the successful creation of a snapshot after a push event.
-- Management of Pull Requests and Branches.
 - Re-running Integration Tests.
 - Finalizer Removal from Integration PipelineRuns.
 
 ### 2. Happy Path Tests within `status-reporting-to-pullrequest.go`
 Checkpoints:
 - Creating two IntegrationTestScenarios: one that should pass.
-- Creating a Pull Request (PR) from a custom branch.
-- Triggering a Build PipelineRun and validating it is completed successfully.
-- Asserting the creation of a PaC (Pipelines as Code) init PR in the component repository.
+- Creating an ephemeral GitHub Pull Request (PR) for the run.
+- Applying a pre-built pull request Build PipelineRun (from a pre-built OCI artifact) and validating it completes successfully.
 - Asserting the correct status reporting for the Build PipelineRun in the PR's CheckRun.
 - Verifying that the successful Integration PipelineRun is reported correctly in the CheckRun.
 
 Push Event Tests:
-- Creating a test commit on the main branch.
-- Verifying build pipeline triggers and completes for the push event.
+- Applying a pre-built push Build PipelineRun for the push event.
+- Verifying the push Snapshot is created and the push PipelineRuns complete.
 - Checking integration test results are reported to the commit's status checks:
   * Success status for passing test scenario
   * Failure status for failing test scenario
@@ -104,31 +100,29 @@ Push Event Tests:
 ### 3. Happy Path Tests within `gitlab-integration-reporting.go`
 Checkpoints:
 - Creating two IntegrationTestScenarios: one expected to pass.
-- Creating a custom branch that triggers a Merge Request (MR).
-- Triggering a Build PipelineRun and ensuring it completes successfully.
+- Creating an ephemeral GitLab Merge Request (MR) for the run.
+- Applying a pre-built merge request Build PipelineRun (from a pre-built OCI artifact) and ensuring it completes successfully.
 - Verifying that the Build PipelineRun is reflected correctly in the MR's CommitStatus.
 - Ensuring the successful Integration PipelineRun is reported as "Pass" in the MR's CommitStatus.
 - Ensuring that the MR notes show the successful status of the integration test.
 - Validating that at least one MR note contains the final integration test result (pass/fail or scenario name).
-- Merge MR and repeat three tests above.
+- Merging the MR, applying a pre-built push PipelineRun, and repeating the post-merge integration reporting checks.
 
 ### 4. Happy Path Tests within `forgejo-integration-reporting.go`
 Checkpoints:
 - Migrating a disposable Codeberg repository from the shared template (avoids webhook secret races).
 - Creating an IntegrationTestScenario expected to pass.
-- Creating a custom branch and PaC init merge request; build PipelineRun completes.
+- Creating an ephemeral Forgejo merge request and applying a pre-built pull request Build PipelineRun (from a pre-built OCI artifact) that completes successfully.
 - Verifying integration status on the MR (commit status and MR comments).
-- Merging the MR and validating a push PipelineRun plus post-merge integration reporting.
+- Merging the MR, applying a pre-built push PipelineRun, and validating post-merge integration reporting.
 
 ### 5. Happy Path Tests within `group-snapshots-tests.go`
 Checkpoints:
-- Creating multiple components (A, B, C) with different repository structures (monorepo and multi-repo).
-- Verifying that BuildPipelineRuns are triggered for each component and complete successfully.
-- Ensuring that PaC (Pipelines as Code) PRs are created for each component.
+- Creating multiple components (A, B, C) with different repository structures (monorepo and multi-repo), without PaC merge requests.
+- Opening real PRs in the monorepo and clone repositories and applying pre-built Build PipelineRuns (from pre-built OCI artifacts) for each component.
 - Validating that build pipeline statuses are correctly reported in GitHub CheckRuns.
-- Verifying successful creation of snapshots for each component.
+- Verifying successful creation of component snapshots for each prebuilt PipelineRun.
 - Ensuring Integration PipelineRuns start and complete successfully for each component.
-- Validating successful merging of PaC PRs.
 - Testing group snapshot creation when changes are made to multiple components.
 - Verifying that group snapshots contain proper annotations with component information.
 - Ensuring that group snapshots reference the correct build PipelineRuns for each component.
@@ -177,7 +171,7 @@ Checkpoints:
 - Verifying that the failing Integration PipelineRun is reflected as "Fail" in the MR's CommitStatus.
 - Ensuring that MR notes show the failure status of the integration test.
 - Asserting that no releases are triggered if any integration test fails.
-- Merge MR and repeat three tests above.
+- Applying a prebuilt push PipelineRun to simulate the post-merge push event and repeating the reporting checks above.
 
 ### 4. Negative Test Cases within `pipelinerun-resolution.go`
 Checkpoints:
