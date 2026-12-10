@@ -35,8 +35,10 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	konfluxapiv1alpha1 "github.com/konflux-ci/application-api/api/konflux/v1alpha1"
 	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
 	"github.com/konflux-ci/integration-service/gitops"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -308,6 +310,22 @@ var _ = Describe("Integration PipelineController", func() {
 
 	It("can setup a new controller manager via SetupController", func() {
 		Expect(SetupController(manager, &logf.Log)).To(Succeed())
+	})
+
+	// setupCache registers the konflux-ci.dev Snapshot field index; this covers the error path when
+	// that registration fails.
+	// TODO: remove when we remove support for the old apiGroup
+	It("setupCache returns an error when the konflux snapshot index cannot be registered", func() {
+		freshMgr, err := ctrl.NewManager(cfg, ctrl.Options{
+			Scheme:         clientsetscheme.Scheme,
+			Metrics:        server.Options{BindAddress: "0"},
+			LeaderElection: false,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		// Pre-register the konflux-ci.dev Snapshot index so SetupKonfluxSnapshotCache hits a conflict.
+		Expect(freshMgr.GetFieldIndexer().IndexField(ctx, &konfluxapiv1alpha1.Snapshot{}, "spec.application",
+			func(client.Object) []string { return []string{""} })).To(Succeed())
+		Expect(setupCache(freshMgr)).To(HaveOccurred())
 	})
 
 	It("Does not return an error if the snapshot cannot be found", func() {

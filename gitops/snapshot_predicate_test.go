@@ -22,6 +22,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	konfluxapiv1alpha1 "github.com/konflux-ci/application-api/api/konflux/v1alpha1"
 	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
 	"github.com/konflux-ci/integration-service/pkg/keys"
 	"github.com/konflux-ci/operator-toolkit/metadata"
@@ -366,5 +367,60 @@ var _ = Describe("Predicates", Ordered, func() {
 			Expect(instance.Update(contextEvent)).To(BeFalse())
 		})
 
+	})
+
+	// The controllers also watch konflux-ci.dev Snapshots, which deliver *konfluxapiv1alpha1.Snapshot
+	// objects to the predicates. Verify the predicates handle the new apiGroup type so update events
+	// for konflux Snapshots are not silently dropped.
+	// TODO: remove when we remove support for the old apiGroup
+	Context("when the predicates receive konflux-ci.dev Snapshot objects", func() {
+		newKonfluxSnapshot := func(name string) *konfluxapiv1alpha1.Snapshot {
+			return &konfluxapiv1alpha1.Snapshot{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      name,
+					Namespace: namespace,
+					Labels: map[string]string{
+						gitops.SnapshotTypeLabel:      gitops.SnapshotComponentType,
+						gitops.SnapshotComponentLabel: componentName,
+					},
+				},
+				Spec: konfluxapiv1alpha1.SnapshotSpec{
+					Application: applicationName,
+				},
+			}
+		}
+
+		It("IntegrationSnapshotChangePredicate returns true when konflux Snapshot testing changes to finished", func() {
+			oldSnapshot := newKonfluxSnapshot(snapshotOldName)
+			oldSnapshot.Status.Conditions = []metav1.Condition{{
+				Type:   gitops.AppStudioTestSucceededCondition,
+				Status: metav1.ConditionUnknown,
+			}}
+			newSnapshot := newKonfluxSnapshot(snapshotNewName)
+			newSnapshot.Status.Conditions = []metav1.Condition{{
+				Type:   gitops.AppStudioTestSucceededCondition,
+				Status: metav1.ConditionTrue,
+			}}
+			contextEvent := event.UpdateEvent{ObjectOld: oldSnapshot, ObjectNew: newSnapshot}
+			Expect(gitops.IntegrationSnapshotChangePredicate().Update(contextEvent)).To(BeTrue())
+		})
+
+		It("SnapshotTestAnnotationChangePredicate returns true when konflux Snapshot test annotation changes", func() {
+			oldSnapshot := newKonfluxSnapshot(snapshotAnnotationOld)
+			newSnapshot := newKonfluxSnapshot(snapshotAnnotationNew)
+			newSnapshot.Annotations = map[string]string{
+				gitops.SnapshotTestsStatusAnnotation: "[{\"scenario\":\"scenario-1\",\"status\":\"TestPassed\"}]",
+			}
+			contextEvent := event.UpdateEvent{ObjectOld: oldSnapshot, ObjectNew: newSnapshot}
+			Expect(gitops.SnapshotTestAnnotationChangePredicate().Update(contextEvent)).To(BeTrue())
+		})
+
+		It("SnapshotIntegrationTestRerunTriggerPredicate returns true when konflux Snapshot rerun label is added", func() {
+			oldSnapshot := newKonfluxSnapshot(snapshotOldName)
+			newSnapshot := newKonfluxSnapshot(snapshotOldName)
+			newSnapshot.Labels[gitops.SnapshotIntegrationTestRun] = "example-test-rerun"
+			contextEvent := event.UpdateEvent{ObjectOld: oldSnapshot, ObjectNew: newSnapshot}
+			Expect(gitops.SnapshotIntegrationTestRerunTriggerPredicate().Update(contextEvent)).To(BeTrue())
+		})
 	})
 })

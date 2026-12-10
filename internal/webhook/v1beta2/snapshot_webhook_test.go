@@ -17,9 +17,12 @@ limitations under the License.
 package v1beta2
 
 import (
+	"strings"
 	"time"
 
+	konfluxapiv1alpha1 "github.com/konflux-ci/application-api/api/konflux/v1alpha1"
 	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
+	"github.com/konflux-ci/integration-service/gitops"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
@@ -346,5 +349,140 @@ var _ = Describe("Snapshot webhook", Ordered, func() {
 			}, snapshot)
 			return errors.IsNotFound(err)
 		}, time.Second*20).Should(BeTrue())
+	})
+})
+
+var _ = Describe("Konflux Snapshot webhook", func() {
+
+	var (
+		konfluxSnapshot *konfluxapiv1alpha1.Snapshot
+		fakeClient      *SnapshotCustomValidator
+		wrongObj        runtime.Object
+	)
+
+	newFakeClient := func() *SnapshotCustomValidator {
+		scheme := runtime.NewScheme()
+		Expect(applicationapiv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(konfluxapiv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(tektonv1.AddToScheme(scheme)).To(Succeed())
+		return &SnapshotCustomValidator{
+			Client: fake.NewClientBuilder().WithScheme(scheme).Build(),
+		}
+	}
+
+	BeforeEach(func() {
+		fakeClient = newFakeClient()
+		konfluxSnapshot = &konfluxapiv1alpha1.Snapshot{
+			TypeMeta: metav1.TypeMeta{
+				APIVersion: "konflux-ci.dev/v1alpha1",
+				Kind:       "Snapshot",
+			},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "konflux-snapshot",
+				Namespace: "default",
+			},
+			Spec: konfluxapiv1alpha1.SnapshotSpec{
+				Application: "konflux-application",
+				Components: []konfluxapiv1alpha1.SnapshotComponent{
+					{Name: "component-1", ContainerImage: "registry.io/image1:v1.0.0"},
+				},
+			},
+		}
+		// A non-Snapshot object used to exercise the type-assertion error paths.
+		wrongObj = &applicationapiv1alpha1.Application{}
+	})
+
+	Describe("KonfluxSnapshotCustomDefaulter", func() {
+		It("sets the application label from the converted canonical Snapshot", func() {
+			defaulter := &KonfluxSnapshotCustomDefaulter{}
+			Expect(defaulter.Default(ctx, konfluxSnapshot)).To(Succeed())
+			Expect(konfluxSnapshot.Labels).To(HaveKeyWithValue(gitops.ApplicationNameLabel, "konflux-application"))
+		})
+
+		It("sets the componentgroup label when application is empty", func() {
+			konfluxSnapshot.Spec.Application = ""
+			konfluxSnapshot.Spec.ComponentGroup = "konflux-cg"
+			defaulter := &KonfluxSnapshotCustomDefaulter{}
+			Expect(defaulter.Default(ctx, konfluxSnapshot)).To(Succeed())
+			Expect(konfluxSnapshot.Labels).To(HaveKeyWithValue(gitops.ComponentGroupNameLabel, "konflux-cg"))
+		})
+
+		It("errors for a non-konflux Snapshot object", func() {
+			defaulter := &KonfluxSnapshotCustomDefaulter{}
+			err := defaulter.Default(ctx, wrongObj)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("expected a konflux-ci.dev Snapshot object"))
+		})
+	})
+
+	Describe("KonfluxSnapshotCustomValidator ValidateCreate", func() {
+		It("accepts a valid konflux Snapshot", func() {
+			validator := &KonfluxSnapshotCustomValidator{Client: fakeClient.Client}
+			_, err := validator.ValidateCreate(ctx, konfluxSnapshot)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("rejects a Snapshot whose name exceeds the max length", func() {
+			konfluxSnapshot.Name = strings.Repeat("a", 64)
+			validator := &KonfluxSnapshotCustomValidator{Client: fakeClient.Client}
+			_, err := validator.ValidateCreate(ctx, konfluxSnapshot)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("name is too long"))
+		})
+
+		It("errors for a non-konflux Snapshot object", func() {
+			validator := &KonfluxSnapshotCustomValidator{Client: fakeClient.Client}
+			_, err := validator.ValidateCreate(ctx, wrongObj)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("expected a konflux-ci.dev Snapshot object"))
+		})
+	})
+
+	Describe("KonfluxSnapshotCustomValidator ValidateUpdate", func() {
+		It("accepts updates that do not modify components", func() {
+			validator := &KonfluxSnapshotCustomValidator{Client: fakeClient.Client}
+			updated := konfluxSnapshot.DeepCopy()
+			updated.Spec.DisplayName = "new display name"
+			_, err := validator.ValidateUpdate(ctx, konfluxSnapshot, updated)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("rejects updates that modify components", func() {
+			validator := &KonfluxSnapshotCustomValidator{Client: fakeClient.Client}
+			updated := konfluxSnapshot.DeepCopy()
+			updated.Spec.Components[0].ContainerImage = "registry.io/image1:v2.0.0"
+			_, err := validator.ValidateUpdate(ctx, konfluxSnapshot, updated)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("components field is immutable"))
+		})
+
+		It("errors for a non-konflux oldObj", func() {
+			validator := &KonfluxSnapshotCustomValidator{Client: fakeClient.Client}
+			_, err := validator.ValidateUpdate(ctx, wrongObj, konfluxSnapshot)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("expected a konflux-ci.dev Snapshot object for oldObj"))
+		})
+
+		It("errors for a non-konflux newObj", func() {
+			validator := &KonfluxSnapshotCustomValidator{Client: fakeClient.Client}
+			_, err := validator.ValidateUpdate(ctx, konfluxSnapshot, wrongObj)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("expected a konflux-ci.dev Snapshot object for newObj"))
+		})
+	})
+
+	Describe("KonfluxSnapshotCustomValidator ValidateDelete", func() {
+		It("succeeds when there are no integration pipelineruns", func() {
+			validator := &KonfluxSnapshotCustomValidator{Client: fakeClient.Client}
+			_, err := validator.ValidateDelete(ctx, konfluxSnapshot)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("errors for a non-konflux Snapshot object", func() {
+			validator := &KonfluxSnapshotCustomValidator{Client: fakeClient.Client}
+			_, err := validator.ValidateDelete(ctx, wrongObj)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("expected a konflux-ci.dev Snapshot object"))
+		})
 	})
 })

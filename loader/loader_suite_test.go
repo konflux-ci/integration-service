@@ -144,6 +144,7 @@ var _ = BeforeSuite(func() {
 		Expect(cache.SetupReleasePlanCacheApplication(k8sManager)).To(Succeed())
 		Expect(cache.SetupApplicationComponentCache(k8sManager)).To(Succeed())
 		Expect(cache.SetupSnapshotCache(k8sManager)).To(Succeed())
+		Expect(cache.SetupKonfluxSnapshotCache(k8sManager)).To(Succeed())
 		Expect(k8sManager.Start(ctx)).To(Succeed())
 	}()
 })

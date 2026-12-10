@@ -123,6 +123,7 @@ rules:
   resources:
   - componentgroups/finalizers
   - components/finalizers
+  - snapshots/finalizers
   verbs:
   - update
 - apiGroups:
@@ -132,6 +133,7 @@ rules:
   - components/status
   - integrationtestscenarios/status
   - nudgeconfigs/status
+  - snapshots/status
   verbs:
   - get
   - patch
@@ -140,6 +142,7 @@ rules:
   - konflux-ci.dev
   resources:
   - integrationtestscenarios
+  - snapshots
   verbs:
   - create
   - delete

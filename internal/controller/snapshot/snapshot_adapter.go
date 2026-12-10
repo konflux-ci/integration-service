@@ -35,11 +35,13 @@ import (
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 
+	konfluxapiv1alpha1 "github.com/konflux-ci/application-api/api/konflux/v1alpha1"
 	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
 	konfluxv1beta2 "github.com/konflux-ci/integration-service/api/konflux/v1beta2"
 	"github.com/konflux-ci/integration-service/api/v1beta2"
 	"github.com/konflux-ci/integration-service/gitops"
 	h "github.com/konflux-ci/integration-service/helpers"
+	"github.com/konflux-ci/integration-service/pkg/conversion"
 	intgteststat "github.com/konflux-ci/integration-service/pkg/integrationteststatus"
 	"github.com/konflux-ci/integration-service/pkg/keys"
 	"github.com/konflux-ci/integration-service/pkg/metrics"
@@ -123,16 +125,16 @@ func (a *Adapter) EnsureParentSnapshotsExist() (controller.OperationResult, erro
 		return controller.ContinueProcessing()
 	}
 
-	patch := client.MergeFrom(a.snapshot.DeepCopy())
+	before := a.snapshot.DeepCopy()
 	defer func() {
 		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-			patchErr := a.client.Status().Patch(a.context, a.snapshot, patch)
+			patchErr := gitops.PatchSnapshotStatus(a.context, a.client, before, a.snapshot)
 			if clienterrors.IsConflict(patchErr) {
-				latestSnapshot := &applicationapiv1alpha1.Snapshot{}
-				if fetchErr := a.client.Get(a.context, client.ObjectKeyFromObject(a.snapshot), latestSnapshot); fetchErr != nil {
+				latestSnapshot, fetchErr := a.getLatestSnapshot()
+				if fetchErr != nil {
 					return fetchErr
 				}
-				patch = client.MergeFrom(latestSnapshot.DeepCopy())
+				before = latestSnapshot.DeepCopy()
 				// This is the only function in which we should be modifying the ParentSnapshots status fields, so we
 				// don't need to check if we're overwriting anything from another source
 				latestSnapshot.Status.ParentSnapshots = a.snapshot.Status.ParentSnapshots
@@ -539,12 +541,12 @@ func (a *Adapter) markSnapshotPassedIfNoRequiredScenarios() (controller.Operatio
 	}
 	if err != nil {
 		a.logger.Error(err, "Failed to get all required IntegrationTestScenarios")
-		patch := client.MergeFrom(a.snapshot.DeepCopy())
+		before := a.snapshot.DeepCopy()
 		gitops.SetSnapshotIntegrationStatusAsError(a.snapshot,
 			"Failed to get all required IntegrationTestScenarios: "+err.Error())
 		a.logger.LogAuditEvent("Snapshot integration status marked as Invalid. Failed to get all required IntegrationTestScenarios",
 			a.snapshot, h.LogActionUpdate)
-		return controller.RequeueOnErrorOrStop(a.client.Status().Patch(a.context, a.snapshot, patch))
+		return controller.RequeueOnErrorOrStop(gitops.PatchSnapshotStatus(a.context, a.client, before, a.snapshot))
 	}
 
 	if len(*requiredIntegrationTestScenarios) == 0 && !gitops.IsSnapshotMarkedAsPassed(a.snapshot) {
@@ -947,14 +949,35 @@ func (a *Adapter) getAutoReleasePlans(shouldRelease bool) (*[]releasev1alpha1.Re
 	return releasePlans, nil
 }
 
+// getLatestSnapshot re-reads the canonical Snapshot from the apiGroup it originated from, preserving
+// the TypeMeta origin tag (for konflux-ci.dev Snapshots) so subsequent status patches continue to
+// route to the correct kind.
+// TODO: remove when we remove support for the old apiGroup
+func (a *Adapter) getLatestSnapshot() (*applicationapiv1alpha1.Snapshot, error) {
+	key := client.ObjectKeyFromObject(a.snapshot)
+	if conversion.IsKonfluxSnapshot(a.snapshot) {
+		konfluxSnapshot := &konfluxapiv1alpha1.Snapshot{}
+		if err := a.client.Get(a.context, key, konfluxSnapshot); err != nil {
+			return nil, err
+		}
+		converted := conversion.ConvertSnapshotNewToOld(*konfluxSnapshot)
+		return &converted, nil
+	}
+	latestSnapshot := &applicationapiv1alpha1.Snapshot{}
+	if err := a.client.Get(a.context, key, latestSnapshot); err != nil {
+		return nil, err
+	}
+	return latestSnapshot, nil
+}
+
 // handleReleaseError updates snapshot status and determine controller op for failure
 func (a *Adapter) handleReleaseError(err error, message string) (controller.OperationResult, error) {
 	a.logger.Error(err, message)
 
-	patch := client.MergeFrom(a.snapshot.DeepCopy())
+	before := a.snapshot.DeepCopy()
 	gitops.SetSnapshotIntegrationStatusAsError(a.snapshot, message+": "+err.Error())
 
-	if patchErr := a.client.Status().Patch(a.context, a.snapshot, patch); patchErr != nil {
+	if patchErr := gitops.PatchSnapshotStatus(a.context, a.client, before, a.snapshot); patchErr != nil {
 		a.logger.Error(patchErr, "Failed to mark snapshot integration status as invalid", "snapshot.Name", a.snapshot.Name)
 		return a.RequeueIfYoungerThanThreshold(errors.Join(err, patchErr))
 	}
