@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	konfluxapiv1alpha1 "github.com/konflux-ci/application-api/api/konflux/v1alpha1"
 	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
 	"github.com/konflux-ci/integration-service/gitops"
+	"github.com/konflux-ci/integration-service/pkg/conversion"
 	"github.com/konflux-ci/integration-service/pkg/keys"
 	releasev1alpha1 "github.com/konflux-ci/release-service/api/v1alpha1"
 	zap2 "go.uber.org/zap"
@@ -39,6 +41,8 @@ func keepSnapshotAnnotation(snapshot *applicationapiv1alpha1.Snapshot) (string, 
 
 func init() {
 	utilruntime.Must(applicationapiv1alpha1.AddToScheme(scheme))
+	// TODO: remove when we remove support for the old apiGroup
+	utilruntime.Must(konfluxapiv1alpha1.AddToScheme(scheme))
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(releasev1alpha1.AddToScheme(scheme))
 }
@@ -224,9 +228,24 @@ func getUnassociatedNSSnapshots(
 		return nil, err
 	}
 
+	// Also list konflux-ci.dev Snapshots and convert them to the canonical type (tagged so that
+	// deletion routes back to the konflux-ci.dev kind).
+	// TODO: remove when we remove support for the old apiGroup
+	konfluxSnaps := &konfluxapiv1alpha1.SnapshotList{}
+	if err := cl.List(
+		context.Background(),
+		konfluxSnaps,
+		&client.ListOptions{Namespace: namespace},
+	); err != nil {
+		logger.Error(err, "Failed to list konflux-ci.dev snapshots")
+		return nil, err
+	}
+	allSnaps := append([]applicationapiv1alpha1.Snapshot{}, snaps.Items...)
+	allSnaps = append(allSnaps, conversion.ConvertSnapshotListNewToOld(konfluxSnaps.Items)...)
+
 	var unAssociatedSnaps []applicationapiv1alpha1.Snapshot
 
-	for _, snap := range snaps.Items {
+	for _, snap := range allSnaps {
 		if _, found := snapToData[snap.Name]; found {
 			logger.V(1).Info(
 				"Skipping snapshot as it's associated with release",
@@ -505,7 +524,15 @@ func deleteSnapshots(
 
 	for _, snap := range snapshots {
 		snap := snap
-		err := cl.Delete(context.Background(), &snap)
+		var err error
+		// Route the delete to the apiGroup the Snapshot originated from.
+		// TODO: remove when we remove support for the old apiGroup
+		if conversion.IsKonfluxSnapshot(&snap) {
+			konfluxSnap := conversion.ConvertSnapshotOldToNew(snap)
+			err = cl.Delete(context.Background(), &konfluxSnap)
+		} else {
+			err = cl.Delete(context.Background(), &snap)
+		}
 		if err != nil {
 			logger.Error(err, "Failed to delete snapshot.", "snapshot.name", snap.Name)
 		}

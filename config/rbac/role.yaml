@@ -123,6 +123,7 @@ rules:
   resources:
   - componentgroups/finalizers
   - components/finalizers
+  - snapshots/finalizers
   verbs:
   - update
 - apiGroups:
@@ -131,10 +132,23 @@ rules:
   - componentgroups/status
   - components/status
   - nudgeconfigs/status
+  - snapshots/status
   verbs:
   - get
   - patch
   - update
+- apiGroups:
+  - konflux-ci.dev
+  resources:
+  - snapshots
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
 - apiGroups:
   - pipelinesascode.tekton.dev
   resources:

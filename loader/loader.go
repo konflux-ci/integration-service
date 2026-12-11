@@ -347,20 +347,76 @@ func (l *loader) GetComponentGroupsForComponentVersion(ctx context.Context, c cl
 // If the PipelineRun doesn't specify an Snapshot or this is not found in the cluster, an error will be returned.
 func (l *loader) GetSnapshotFromPipelineRun(ctx context.Context, c client.Client, pipelineRun *tektonv1.PipelineRun) (*oldapplicationapiv1alpha1.Snapshot, error) {
 	if snapshotName, found := gitops.LabelValue(pipelineRun, tektonconsts.SnapshotNameLabel); found {
-		snapshot := &oldapplicationapiv1alpha1.Snapshot{}
-		err := c.Get(ctx, types.NamespacedName{
-			Namespace: pipelineRun.Namespace,
-			Name:      snapshotName,
-		}, snapshot)
-
-		if err != nil {
-			return nil, err
-		}
-
-		return snapshot, nil
+		return getSnapshotWithFallback(ctx, c, snapshotName, pipelineRun.Namespace)
 	}
 
 	return nil, fmt.Errorf("the pipeline has no snapshot associated with it")
+}
+
+// getSnapshotWithFallback attempts to Get a Snapshot by name and namespace. It tries the
+// konflux-ci.dev apiGroup first, then falls back to the appstudio.redhat.com version if the
+// konflux one is not found. konflux-ci.dev Snapshots are converted to the canonical type and
+// tagged (via TypeMeta) so later writes route back to the correct kind.
+// TODO: remove when we remove support for the old apiGroup
+func getSnapshotWithFallback(ctx context.Context, c client.Client, name, namespace string) (*oldapplicationapiv1alpha1.Snapshot, error) {
+	logger := logf.FromContext(ctx)
+
+	konfluxSnapshot := &applicationapiv1alpha1.Snapshot{}
+	konfluxErr := toolkit.GetObject(name, namespace, c, ctx, konfluxSnapshot)
+	if konfluxErr != nil && !k8serrors.IsNotFound(konfluxErr) && !k8serrors.IsForbidden(konfluxErr) {
+		return nil, konfluxErr
+	}
+	if k8serrors.IsForbidden(konfluxErr) {
+		logger.Info("RBAC does not permit GET on konflux-ci.dev Snapshot; falling back to appstudio.redhat.com", "namespace", namespace, "snapshot", name)
+	}
+
+	if konfluxErr == nil {
+		converted := conversion.ConvertSnapshotNewToOld(*konfluxSnapshot)
+		return &converted, nil
+	}
+
+	appstudioSnapshot := &oldapplicationapiv1alpha1.Snapshot{}
+	if err := toolkit.GetObject(name, namespace, c, ctx, appstudioSnapshot); err != nil {
+		return nil, err
+	}
+	return appstudioSnapshot, nil
+}
+
+// listKonfluxSnapshotsEither lists konflux-ci.dev Snapshots matching reqs (using the dual label
+// style of keys.ListEither) and converts them to the canonical appstudio.redhat.com type.
+// TODO: remove when we remove support for the old apiGroup
+func listKonfluxSnapshotsEither(ctx context.Context, c client.Client, namespace string, reqs []keys.Requirement, extra ...client.ListOption) ([]oldapplicationapiv1alpha1.Snapshot, error) {
+	konfluxSnapshots := &applicationapiv1alpha1.SnapshotList{}
+	if err := keys.ListEither(ctx, c, konfluxSnapshots, namespace, reqs, extra...); err != nil {
+		return nil, err
+	}
+	return conversion.ConvertSnapshotListNewToOld(konfluxSnapshots.Items), nil
+}
+
+// mergeSnapshotsPreferKonflux merges appstudio.redhat.com and konflux-ci.dev Snapshots, deduping
+// by namespace/name. When the same namespace/name exists in both apiGroups the konflux-ci.dev one
+// wins (and a message is logged), mirroring the existing Component behavior.
+// TODO: remove when we remove support for the old apiGroup
+func mergeSnapshotsPreferKonflux(ctx context.Context, appstudio, konflux []oldapplicationapiv1alpha1.Snapshot) []oldapplicationapiv1alpha1.Snapshot {
+	logger := logf.FromContext(ctx)
+	index := make(map[string]int, len(appstudio)+len(konflux))
+	merged := make([]oldapplicationapiv1alpha1.Snapshot, 0, len(appstudio)+len(konflux))
+	for _, s := range appstudio {
+		key := s.Namespace + "/" + s.Name
+		index[key] = len(merged)
+		merged = append(merged, s)
+	}
+	for _, s := range konflux {
+		key := s.Namespace + "/" + s.Name
+		if i, ok := index[key]; ok {
+			logger.Info("Snapshot exists in both appstudio.redhat.com and konflux-ci.dev apiGroups. Defaulting to konflux-ci.dev", "namespace", s.Namespace, "snapshot", s.Name)
+			merged[i] = s
+			continue
+		}
+		index[key] = len(merged)
+		merged = append(merged, s)
+	}
+	return merged
 }
 
 // GetAllIntegrationTestScenariosForApplication returns all IntegrationTestScenarios used by the application being processed.
@@ -519,7 +575,14 @@ func (l *loader) GetAllSnapshots(ctx context.Context, c client.Client, applicati
 		return nil, err
 	}
 
-	return &snapshots.Items, nil
+	// Also list konflux-ci.dev Snapshots and merge (prefer konflux on collision).
+	// TODO: remove when we remove support for the old apiGroup
+	konfluxSnapshots := &applicationapiv1alpha1.SnapshotList{}
+	if err := c.List(ctx, konfluxSnapshots, opts...); err != nil {
+		return nil, err
+	}
+	merged := mergeSnapshotsPreferKonflux(ctx, snapshots.Items, conversion.ConvertSnapshotListNewToOld(konfluxSnapshots.Items))
+	return &merged, nil
 }
 
 // GetAutoReleasePlansForApplication returns the ReleasePlans used by the application being processed. If matching
@@ -618,24 +681,36 @@ func (l *loader) GetComponentGroup(ctx context.Context, c client.Client, name, n
 // TODO: remove when we deprecate the old Application model
 func (l *loader) GetAllSnapshotsForBuildPipelineRunApplication(ctx context.Context, c client.Client, pipelineRun *tektonv1.PipelineRun) (*[]oldapplicationapiv1alpha1.Snapshot, error) {
 	snapshots := &oldapplicationapiv1alpha1.SnapshotList{}
-	err := keys.ListEither(ctx, c, snapshots, pipelineRun.Namespace, []keys.Requirement{
+	reqs := []keys.Requirement{
 		{Pair: keys.BuildPipelineRunName(), Operator: selection.In, Values: []string{pipelineRun.Name}},
-	})
+	}
+	err := keys.ListEither(ctx, c, snapshots, pipelineRun.Namespace, reqs)
 	if err != nil {
 		return nil, err
 	}
-	return &snapshots.Items, nil
+	konflux, err := listKonfluxSnapshotsEither(ctx, c, pipelineRun.Namespace, reqs)
+	if err != nil {
+		return nil, err
+	}
+	merged := mergeSnapshotsPreferKonflux(ctx, snapshots.Items, konflux)
+	return &merged, nil
 }
 
 func (l *loader) GetAllSnapshotsForBuildPipelineRun(ctx context.Context, c client.Client, pipelineRun *tektonv1.PipelineRun, componentGroupNames []string) (*map[string][]oldapplicationapiv1alpha1.Snapshot, error) {
 	mappedSnapshots := make(map[string][]oldapplicationapiv1alpha1.Snapshot)
 	snapshots := &oldapplicationapiv1alpha1.SnapshotList{}
-	err := keys.ListEither(ctx, c, snapshots, pipelineRun.Namespace, []keys.Requirement{
+	reqs := []keys.Requirement{
 		{Pair: keys.BuildPipelineRunName(), Operator: selection.In, Values: []string{pipelineRun.Name}},
-	})
+	}
+	err := keys.ListEither(ctx, c, snapshots, pipelineRun.Namespace, reqs)
 	if err != nil {
 		return nil, err
 	}
+	konflux, err := listKonfluxSnapshotsEither(ctx, c, pipelineRun.Namespace, reqs)
+	if err != nil {
+		return nil, err
+	}
+	allSnapshots := mergeSnapshotsPreferKonflux(ctx, snapshots.Items, konflux)
 
 	// Add all componentGroups to the map. This way if any ComponentGroup does not have an associated
 	// snapshot the key will still exist in the map
@@ -643,7 +718,7 @@ func (l *loader) GetAllSnapshotsForBuildPipelineRun(ctx context.Context, c clien
 		mappedSnapshots[componentGroupName] = []oldapplicationapiv1alpha1.Snapshot{}
 	}
 
-	for _, snapshot := range snapshots.Items {
+	for _, snapshot := range allSnapshots {
 		componentGroup, ok := keys.GetLabel(&snapshot, keys.ComponentGroupName())
 		if !ok {
 			// TODO: remove after deprecated application model
@@ -664,14 +739,20 @@ func (l *loader) GetAllSnapshotsForBuildPipelineRun(ctx context.Context, c clien
 // PipelineAsCodePullRequestAnnotation is also a label
 func (l *loader) GetAllSnapshotsForPR(ctx context.Context, c client.Client, object metav1.ObjectMeta, componentName, pullRequest string) (*[]oldapplicationapiv1alpha1.Snapshot, error) {
 	snapshots := &oldapplicationapiv1alpha1.SnapshotList{}
-	err := keys.ListEither(ctx, c, snapshots, object.Namespace, []keys.Requirement{
+	reqs := []keys.Requirement{
 		{Pair: keys.PAC("pull-request"), Operator: selection.In, Values: []string{pullRequest}},
 		{Pair: keys.BuildComponent(), Operator: selection.In, Values: []string{componentName}},
-	})
+	}
+	err := keys.ListEither(ctx, c, snapshots, object.Namespace, reqs)
 	if err != nil {
 		return nil, err
 	}
-	return &snapshots.Items, nil
+	konflux, err := listKonfluxSnapshotsEither(ctx, c, object.Namespace, reqs)
+	if err != nil {
+		return nil, err
+	}
+	merged := mergeSnapshotsPreferKonflux(ctx, snapshots.Items, konflux)
+	return &merged, nil
 }
 
 // GetAllPullSnapshotsForPR returns all pull-request workflow Snapshots for the associated Pull Request.
@@ -681,16 +762,22 @@ func (l *loader) GetAllSnapshotsForPR(ctx context.Context, c client.Client, obje
 // so on-push snapshots that carry the same PR label are excluded.
 func (l *loader) GetAllPullSnapshotsForPR(ctx context.Context, c client.Client, object metav1.ObjectMeta, componentName, pullRequest string) (*[]oldapplicationapiv1alpha1.Snapshot, error) {
 	snapshots := &oldapplicationapiv1alpha1.SnapshotList{}
-	err := keys.ListEither(ctx, c, snapshots, object.Namespace, []keys.Requirement{
+	reqs := []keys.Requirement{
 		{Pair: keys.PAC("pull-request"), Operator: selection.In, Values: []string{pullRequest}},
 		{Pair: keys.BuildComponent(), Operator: selection.In, Values: []string{componentName}},
-	})
+	}
+	err := keys.ListEither(ctx, c, snapshots, object.Namespace, reqs)
 	if err != nil {
 		return nil, err
 	}
+	konflux, err := listKonfluxSnapshotsEither(ctx, c, object.Namespace, reqs)
+	if err != nil {
+		return nil, err
+	}
+	allSnapshots := mergeSnapshotsPreferKonflux(ctx, snapshots.Items, konflux)
 
-	pullSnapshots := make([]oldapplicationapiv1alpha1.Snapshot, 0, len(snapshots.Items))
-	for _, s := range snapshots.Items {
+	pullSnapshots := make([]oldapplicationapiv1alpha1.Snapshot, 0, len(allSnapshots))
+	for _, s := range allSnapshots {
 		if workflow, _ := keys.ReadAnnotation(&s, gitops.IntegrationWorkflowAnnotation); workflow == gitops.IntegrationWorkflowPullRequestValue {
 			pullSnapshots = append(pullSnapshots, s)
 		}
@@ -904,35 +991,52 @@ func (l *loader) GetMatchingComponentSnapshotsForComponentAndPRGroupHash(ctx con
 	if err != nil {
 		return nil, err
 	}
-	return &snapshots.Items, nil
+	konflux, err := listKonfluxSnapshotsEither(ctx, c, namespace, reqs)
+	if err != nil {
+		return nil, err
+	}
+	merged := mergeSnapshotsPreferKonflux(ctx, snapshots.Items, konflux)
+	return &merged, nil
 }
 
 // GetMatchingGroupSnapshotsForPRGroupHash gets the group snapshots with the given pr group hash string and the same namespace
 func (l *loader) GetMatchingGroupSnapshotsForPRGroupHash(ctx context.Context, c client.Client, namespace, prGroupHash, ownerName string, ownerLabel string) (*[]oldapplicationapiv1alpha1.Snapshot, error) {
 	snapshots := &oldapplicationapiv1alpha1.SnapshotList{}
-	err := keys.ListEither(ctx, c, snapshots, namespace, []keys.Requirement{
+	reqs := []keys.Requirement{
 		labelRequirement(ownerLabel, selection.In, []string{ownerName}),
 		{Pair: keys.Test("pr-group-sha"), Operator: selection.In, Values: []string{prGroupHash}},
 		{Pair: keys.Test("type"), Operator: selection.In, Values: []string{"group"}},
-	})
+	}
+	err := keys.ListEither(ctx, c, snapshots, namespace, reqs)
 	if err != nil {
 		return nil, err
 	}
-	return &snapshots.Items, nil
+	konflux, err := listKonfluxSnapshotsEither(ctx, c, namespace, reqs)
+	if err != nil {
+		return nil, err
+	}
+	merged := mergeSnapshotsPreferKonflux(ctx, snapshots.Items, konflux)
+	return &merged, nil
 }
 
 // GetMatchingComponentSnapshotsForPRGroupHash gets the component snapshot with the given pr group hash string and the same namespace with the given snapshot
 func (l *loader) GetMatchingComponentSnapshotsForPRGroupHash(ctx context.Context, c client.Client, namespace, prGroupHash, ownerName string, ownerLabel string) (*[]oldapplicationapiv1alpha1.Snapshot, error) {
 	snapshots := &oldapplicationapiv1alpha1.SnapshotList{}
-	err := keys.ListEither(ctx, c, snapshots, namespace, []keys.Requirement{
+	reqs := []keys.Requirement{
 		labelRequirement(ownerLabel, selection.In, []string{ownerName}),
 		{Pair: keys.Test("pr-group-sha"), Operator: selection.In, Values: []string{prGroupHash}},
 		{Pair: keys.Test("type"), Operator: selection.In, Values: []string{"component"}},
-	})
+	}
+	err := keys.ListEither(ctx, c, snapshots, namespace, reqs)
 	if err != nil {
 		return nil, err
 	}
-	return &snapshots.Items, nil
+	konflux, err := listKonfluxSnapshotsEither(ctx, c, namespace, reqs)
+	if err != nil {
+		return nil, err
+	}
+	merged := mergeSnapshotsPreferKonflux(ctx, snapshots.Items, konflux)
+	return &merged, nil
 }
 
 // function GetAllIntegrationPipelineRunsForSnapshot returns list of integration pipelineruns that matches the required labels specified in the function
@@ -1001,17 +1105,23 @@ func (l *loader) GetResolutionRequest(ctx context.Context, c client.Client, name
 // GetPRComponentSnapshotsForComponent gets the pull request component snapshots for a specific component and PR number
 func (l *loader) GetPRComponentSnapshotsForComponent(ctx context.Context, c client.Client, componentGroupNames []string, namespace, componentName, prNumber string) (*[]oldapplicationapiv1alpha1.Snapshot, error) {
 	snapshots := &oldapplicationapiv1alpha1.SnapshotList{}
-	err := keys.ListEither(ctx, c, snapshots, namespace, []keys.Requirement{
+	reqs := []keys.Requirement{
 		{Pair: keys.ComponentGroupName(), Operator: selection.In, Values: componentGroupNames},
 		{Pair: keys.BuildComponent(), Operator: selection.In, Values: []string{componentName}},
 		{Pair: keys.PAC("pull-request"), Operator: selection.In, Values: []string{prNumber}},
 		{Pair: keys.Test("type"), Operator: selection.In, Values: []string{"component"}},
 		{Pair: keys.PAC("event-type"), Operator: selection.In, Values: []string{gitops.PipelineAsCodePullRequestType, gitops.PipelineAsCodeRetestType, gitops.PipelineAsCodeMergeUnderscoreRequestType}},
-	})
+	}
+	err := keys.ListEither(ctx, c, snapshots, namespace, reqs)
 	if err != nil {
 		return nil, err
 	}
-	return &snapshots.Items, nil
+	konflux, err := listKonfluxSnapshotsEither(ctx, c, namespace, reqs)
+	if err != nil {
+		return nil, err
+	}
+	merged := mergeSnapshotsPreferKonflux(ctx, snapshots.Items, konflux)
+	return &merged, nil
 }
 
 // GetPushComponentSnapshotsForComponent returns all push component snapshots for the same component
@@ -1046,11 +1156,16 @@ func (l *loader) GetPushComponentSnapshotsForComponent(ctx context.Context, c cl
 	if err != nil {
 		return nil, err
 	}
+	konflux, err := listKonfluxSnapshotsEither(ctx, c, snapshot.Namespace, reqs)
+	if err != nil {
+		return nil, err
+	}
+	allSnapshots := mergeSnapshotsPreferKonflux(ctx, snapshotList.Items, konflux)
 
-	pushSnapshots := make([]oldapplicationapiv1alpha1.Snapshot, 0, len(snapshotList.Items))
-	for i := range snapshotList.Items {
-		if gitops.IsSnapshotCreatedByPACPushEvent(&snapshotList.Items[i]) {
-			pushSnapshots = append(pushSnapshots, snapshotList.Items[i])
+	pushSnapshots := make([]oldapplicationapiv1alpha1.Snapshot, 0, len(allSnapshots))
+	for i := range allSnapshots {
+		if gitops.IsSnapshotCreatedByPACPushEvent(&allSnapshots[i]) {
+			pushSnapshots = append(pushSnapshots, allSnapshots[i])
 		}
 	}
 
@@ -1060,17 +1175,23 @@ func (l *loader) GetPushComponentSnapshotsForComponent(ctx context.Context, c cl
 // TODO: delete this function when we remove old application-specific code
 func (l *loader) GetPRComponentSnapshotsForComponentApplication(ctx context.Context, c client.Client, namespace, applicationName, componentName, prNumber string) (*[]oldapplicationapiv1alpha1.Snapshot, error) {
 	snapshots := &oldapplicationapiv1alpha1.SnapshotList{}
-	err := keys.ListEither(ctx, c, snapshots, namespace, []keys.Requirement{
+	reqs := []keys.Requirement{
 		labelRequirement("appstudio.openshift.io/application", selection.In, []string{applicationName}),
 		{Pair: keys.BuildComponent(), Operator: selection.In, Values: []string{componentName}},
 		{Pair: keys.PAC("pull-request"), Operator: selection.In, Values: []string{prNumber}},
 		{Pair: keys.Test("type"), Operator: selection.In, Values: []string{"component"}},
 		{Pair: keys.PAC("event-type"), Operator: selection.In, Values: []string{gitops.PipelineAsCodePullRequestType, gitops.PipelineAsCodeRetestType, gitops.PipelineAsCodeMergeUnderscoreRequestType}},
-	})
+	}
+	err := keys.ListEither(ctx, c, snapshots, namespace, reqs)
 	if err != nil {
 		return nil, err
 	}
-	return &snapshots.Items, nil
+	konflux, err := listKonfluxSnapshotsEither(ctx, c, namespace, reqs)
+	if err != nil {
+		return nil, err
+	}
+	merged := mergeSnapshotsPreferKonflux(ctx, snapshots.Items, konflux)
+	return &merged, nil
 }
 
 // Gets all of the ComponentGroups that contain the ComponentGroup
