@@ -206,7 +206,20 @@ func ProcessForceFireActionResult(ctx context.Context, c client.Client, nudgeCon
 			if batch.BatchID != receipt.BatchID || batch.Target != action.Target {
 				continue
 			}
-			if batch.Phase == v1beta2.BatchPhaseFiring || batch.Phase == v1beta2.BatchPhaseCompleted {
+			if batch.Phase == v1beta2.BatchPhaseFiring {
+				// The request already claimed this batch and its delivery is in progress.
+				// Keep the terminal outcome as Applied so a retry consumes the same action.
+				result = ForceFireResult{Disposition: ForceFireApplied}
+				return nil
+			}
+			if batch.Phase == v1beta2.BatchPhaseCompleted {
+				original := latest.DeepCopy()
+				setReceiptResult(receipt, ForceFireResult{Disposition: ForceFireIgnored, Message: fmt.Sprintf("batch for target %q is already completed", action.Target)})
+				latest.Status.ForceFireReceipt = receipt
+				if err := c.Status().Patch(ctx, latest, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{})); err != nil {
+					return err
+				}
+				result = receiptResult(receipt)
 				return nil
 			}
 			if batch.Phase == v1beta2.BatchPhaseFailed {
@@ -746,19 +759,18 @@ func findOrCreateAcceptingBatch(
 }
 
 func isBatchFiringForTarget(batches []v1beta2.ActiveBatch, target string) bool {
-	for i := range batches {
-		if batches[i].Target == target && batches[i].Phase == v1beta2.BatchPhaseFiring {
-			return true
-		}
-	}
-	return false
+	return hasBatchInPhase(batches, target, v1beta2.BatchPhaseFiring)
 }
 
 // isBatchCompletedForTarget reports whether the retained batch for target has
 // already finished. A forceFire action must not reopen a completed delivery.
 func isBatchCompletedForTarget(batches []v1beta2.ActiveBatch, target string) bool {
+	return hasBatchInPhase(batches, target, v1beta2.BatchPhaseCompleted)
+}
+
+func hasBatchInPhase(batches []v1beta2.ActiveBatch, target string, phase v1beta2.BatchPhase) bool {
 	for i := range batches {
-		if batches[i].Target == target && batches[i].Phase == v1beta2.BatchPhaseCompleted {
+		if batches[i].Target == target && batches[i].Phase == phase {
 			return true
 		}
 	}
