@@ -179,7 +179,11 @@ func ProcessForceFireActionResult(ctx context.Context, c client.Client, nudgeCon
 			default:
 				_, batch := findForceFireBatch(latest.Status.ActiveBatches, action.Target, includePartial)
 				if batch == nil {
-					setReceiptResult(receipt, ForceFireResult{Disposition: ForceFireRejected, Message: fmt.Sprintf("no force-fireable batch for target %q", action.Target)})
+					if hasCompletedBatchForTarget(latest.Status.ActiveBatches, action.Target) {
+						setReceiptResult(receipt, ForceFireResult{Disposition: ForceFireIgnored, Message: fmt.Sprintf("batch for target %q is already completed", action.Target)})
+					} else {
+						setReceiptResult(receipt, ForceFireResult{Disposition: ForceFireRejected, Message: fmt.Sprintf("no force-fireable batch for target %q", action.Target)})
+					}
 				} else if err := validateForceFireBatch(batch, includePartial); err != nil {
 					setReceiptResult(receipt, ForceFireResult{Disposition: ForceFireRejected, Message: err.Error()})
 				} else {
@@ -202,7 +206,17 @@ func ProcessForceFireActionResult(ctx context.Context, c client.Client, nudgeCon
 			if batch.BatchID != receipt.BatchID || batch.Target != action.Target {
 				continue
 			}
-			if batch.Phase == v1beta2.BatchPhaseFiring || batch.Phase == v1beta2.BatchPhaseCompleted {
+			if batch.Phase == v1beta2.BatchPhaseFiring {
+				return nil
+			}
+			if batch.Phase == v1beta2.BatchPhaseCompleted {
+				original := latest.DeepCopy()
+				setReceiptResult(receipt, ForceFireResult{Disposition: ForceFireIgnored, Message: fmt.Sprintf("batch for target %q is already completed", action.Target)})
+				latest.Status.ForceFireReceipt = receipt
+				if err := c.Status().Patch(ctx, latest, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{})); err != nil {
+					return err
+				}
+				result = receiptResult(receipt)
 				return nil
 			}
 			if batch.Phase == v1beta2.BatchPhaseFailed {
@@ -739,6 +753,15 @@ func findOrCreateAcceptingBatch(
 func isBatchFiringForTarget(batches []v1beta2.ActiveBatch, target string) bool {
 	for i := range batches {
 		if batches[i].Target == target && batches[i].Phase == v1beta2.BatchPhaseFiring {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCompletedBatchForTarget(batches []v1beta2.ActiveBatch, target string) bool {
+	for i := range batches {
+		if batches[i].Target == target && batches[i].Phase == v1beta2.BatchPhaseCompleted {
 			return true
 		}
 	}

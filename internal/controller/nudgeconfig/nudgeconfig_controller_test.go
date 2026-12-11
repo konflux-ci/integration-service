@@ -390,8 +390,9 @@ var _ = Describe("NudgeConfig reconciler", func() {
 			Expect(result.RequeueAfter).To(BeZero())
 		})
 
-		It("should clear spec.actions after processing", func() {
+		It("should fire a strict forceFire action when observed sources have no failures", func() {
 			now := metav1.Now()
+			includePartial := false
 			buildPLR := &tektonv1.PipelineRun{
 				ObjectMeta: metav1.ObjectMeta{Name: "force-fire-build", Namespace: "default", UID: types.UID("force-fire-uid")},
 			}
@@ -404,7 +405,7 @@ var _ = Describe("NudgeConfig reconciler", func() {
 				},
 				Spec: v1beta2.NudgeConfigSpec{
 					Actions: &v1beta2.Actions{
-						ForceFire: &v1beta2.ForceFireAction{Target: target},
+						ForceFire: &v1beta2.ForceFireAction{Target: target, IncludePartial: &includePartial},
 					},
 				},
 				Status: v1beta2.NudgeConfigStatus{
@@ -500,6 +501,52 @@ var _ = Describe("NudgeConfig reconciler", func() {
 			Expect(priorFeedback.Message).To(Equal("feedback from the previous request"))
 		})
 
+		It("should reject a strict forceFire action without changing a blocked batch", func() {
+			now := metav1.Now()
+			includePartial := false
+			nudgeConfig := &v1beta2.NudgeConfig{
+				ObjectMeta: metav1.ObjectMeta{Name: v1beta2.NudgeConfigSingletonName, Namespace: "default"},
+				Spec: v1beta2.NudgeConfigSpec{Actions: &v1beta2.Actions{
+					ForceFire: &v1beta2.ForceFireAction{Target: "bundle", IncludePartial: &includePartial},
+				}},
+				Status: v1beta2.NudgeConfigStatus{
+					Conditions: []metav1.Condition{
+						{Type: "Valid", Status: metav1.ConditionTrue, Reason: "Validated"},
+						{Type: "OrphanedTargetConfig", Status: metav1.ConditionTrue, Reason: "Warning"},
+					},
+					ActiveBatches: []v1beta2.ActiveBatch{{
+						Target: "bundle", BatchID: "strict-blocked", Phase: v1beta2.BatchPhaseBlocked,
+						CreatedAt: now, HardDeadline: metav1.NewTime(now.Add(time.Hour)),
+						Accumulated: []v1beta2.AccumulatedEntry{{From: "successful", ImageDigest: "sha256:abc", BuildPipelineRun: "build-success", CapturedAt: now}},
+						Failed:      []v1beta2.FailedEntry{{From: "failed", BuildPipelineRun: "build-failed", Reason: "build failed", CapturedAt: now}},
+					}},
+				},
+			}
+			reconciler.Client = newClient(nudgeConfig)
+
+			_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(nudgeConfig)})
+			Expect(err).NotTo(HaveOccurred())
+
+			updated := &v1beta2.NudgeConfig{}
+			Expect(reconciler.Client.Get(ctx, client.ObjectKeyFromObject(nudgeConfig), updated)).To(Succeed())
+			Expect(updated.Spec.Actions).To(BeNil())
+			Expect(updated.Status.ActiveBatches).To(HaveLen(1))
+			batch := updated.Status.ActiveBatches[0]
+			Expect(batch.Phase).To(Equal(v1beta2.BatchPhaseBlocked))
+			Expect(batch.Accumulated).To(HaveLen(1))
+			Expect(batch.Failed).To(HaveLen(1))
+			Expect(batch.HardDeadline.Time).To(Equal(now.Add(time.Hour).Truncate(time.Second)))
+			rejected := meta.FindStatusCondition(updated.Status.Conditions, v1beta2.NudgeConfigConditionForceFireRejected)
+			Expect(rejected).NotTo(BeNil())
+			Expect(rejected.Message).To(ContainSubstring("failed"))
+			Expect(meta.FindStatusCondition(updated.Status.Conditions, "Valid")).NotTo(BeNil())
+			Expect(meta.FindStatusCondition(updated.Status.Conditions, "OrphanedTargetConfig")).NotTo(BeNil())
+			Expect(meta.FindStatusCondition(updated.Status.Conditions, v1beta2.NudgeConfigConditionBatchBlocked)).NotTo(BeNil())
+			var pipelineRuns tektonv1.PipelineRunList
+			Expect(reconciler.Client.List(ctx, &pipelineRuns)).To(Succeed())
+			Expect(pipelineRuns.Items).To(BeEmpty())
+		})
+
 		It("should clear the action and record ForceFireIgnored when the target batch is already firing", func() {
 			now := metav1.Now()
 			target := "bundle"
@@ -538,6 +585,33 @@ var _ = Describe("NudgeConfig reconciler", func() {
 			Expect(cond).NotTo(BeNil())
 			Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 			Expect(cond.Message).To(ContainSubstring("already firing"))
+		})
+
+		It("should clear the action and record ForceFireIgnored when the target batch is completed", func() {
+			now := metav1.Now()
+			target := "bundle"
+			nudgeConfig := &v1beta2.NudgeConfig{
+				ObjectMeta: metav1.ObjectMeta{Name: v1beta2.NudgeConfigSingletonName, Namespace: "default"},
+				Spec: v1beta2.NudgeConfigSpec{Actions: &v1beta2.Actions{
+					ForceFire: &v1beta2.ForceFireAction{Target: target},
+				}},
+				Status: v1beta2.NudgeConfigStatus{ActiveBatches: []v1beta2.ActiveBatch{{
+					Target: target, BatchID: "already-completed", Phase: v1beta2.BatchPhaseCompleted,
+					CreatedAt: now, CompletedAt: &now,
+				}}},
+			}
+			reconciler.Client = newClient(nudgeConfig)
+
+			_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(nudgeConfig)})
+			Expect(err).NotTo(HaveOccurred())
+
+			updated := &v1beta2.NudgeConfig{}
+			Expect(reconciler.Client.Get(ctx, client.ObjectKeyFromObject(nudgeConfig), updated)).To(Succeed())
+			Expect(updated.Spec.Actions).To(BeNil())
+			Expect(updated.Status.ActiveBatches[0].Phase).To(Equal(v1beta2.BatchPhaseCompleted))
+			cond := meta.FindStatusCondition(updated.Status.Conditions, v1beta2.NudgeConfigConditionForceFireIgnored)
+			Expect(cond).NotTo(BeNil())
+			Expect(cond.Message).To(ContainSubstring("already completed"))
 		})
 	})
 

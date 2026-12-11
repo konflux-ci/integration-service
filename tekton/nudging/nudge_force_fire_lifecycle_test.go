@@ -132,7 +132,7 @@ func TestForceFireLifecycleUncertainStatusDoesNotFireNextBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := ProcessForceFireActionResult(context.Background(), c, latest)
-	if err != nil || result.Disposition != ForceFireApplied {
+	if err != nil || result.Disposition != ForceFireIgnored {
 		t.Fatalf("replay: %+v, %v", result, err)
 	}
 	latest = getForceFireConfig(t, c, nc)
@@ -144,8 +144,36 @@ func TestForceFireLifecycleUncertainStatusDoesNotFireNextBatch(t *testing.T) {
 	if err := c.Status().Update(context.Background(), latest); err != nil {
 		t.Fatal(err)
 	}
-	if result, err = ProcessForceFireActionResult(context.Background(), c, latest); err != nil || result.Disposition != ForceFireApplied {
+	if result, err = ProcessForceFireActionResult(context.Background(), c, latest); err != nil || result.Disposition != ForceFireIgnored {
 		t.Fatalf("removed batch replay: %+v, %v", result, err)
+	}
+}
+
+func TestForceFireLifecycleCompletedBatchIsIgnored(t *testing.T) {
+	nc, plr, builder := forceFireLifecycleFixture(t)
+	nc.Status.ActiveBatches[0].Phase = v1beta2.BatchPhaseCompleted
+	c := builder.Build()
+
+	result, err := ProcessForceFireActionResult(context.Background(), c, nc)
+	if err != nil || result.Disposition != ForceFireIgnored {
+		t.Fatalf("completed batch outcome: %+v, %v", result, err)
+	}
+	if result.Message != `batch for target "target" is already completed` {
+		t.Fatalf("unexpected completed-batch message: %q", result.Message)
+	}
+	latest := getForceFireConfig(t, c, nc)
+	if latest.Status.ActiveBatches[0].Phase != v1beta2.BatchPhaseCompleted {
+		t.Fatal("completed batch phase changed")
+	}
+	if latest.Status.ForceFireReceipt == nil || latest.Status.ForceFireReceipt.Disposition != string(ForceFireIgnored) {
+		t.Fatal("completed batch outcome was not persisted")
+	}
+	var runs tektonv1.PipelineRunList
+	if err := c.List(context.Background(), &runs); err != nil {
+		t.Fatal(err)
+	}
+	if len(runs.Items) != 1 || runs.Items[0].Name != plr.Name {
+		t.Fatal("completed batch created or changed a PipelineRun")
 	}
 }
 
