@@ -132,7 +132,7 @@ func TestForceFireLifecycleUncertainStatusDoesNotFireNextBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := ProcessForceFireActionResult(context.Background(), c, latest)
-	if err != nil || result.Disposition != ForceFireApplied {
+	if err != nil || result.Disposition != ForceFireIgnored {
 		t.Fatalf("replay: %+v, %v", result, err)
 	}
 	latest = getForceFireConfig(t, c, nc)
@@ -144,8 +144,70 @@ func TestForceFireLifecycleUncertainStatusDoesNotFireNextBatch(t *testing.T) {
 	if err := c.Status().Update(context.Background(), latest); err != nil {
 		t.Fatal(err)
 	}
-	if result, err = ProcessForceFireActionResult(context.Background(), c, latest); err != nil || result.Disposition != ForceFireApplied {
+	if result, err = ProcessForceFireActionResult(context.Background(), c, latest); err != nil || result.Disposition != ForceFireIgnored {
 		t.Fatalf("removed batch replay: %+v, %v", result, err)
+	}
+}
+
+func TestForceFireLifecycleCompletedBatchIsIgnored(t *testing.T) {
+	nc, plr, builder := forceFireLifecycleFixture(t)
+	nc.Status.ActiveBatches[0].Phase = v1beta2.BatchPhaseCompleted
+	c := builder.Build()
+
+	result, err := ProcessForceFireActionResult(context.Background(), c, nc)
+	if err != nil || result.Disposition != ForceFireIgnored {
+		t.Fatalf("completed batch outcome: %+v, %v", result, err)
+	}
+	if result.Message != `batch for target "target" is already completed` {
+		t.Fatalf("unexpected completed-batch message: %q", result.Message)
+	}
+	latest := getForceFireConfig(t, c, nc)
+	if latest.Status.ActiveBatches[0].Phase != v1beta2.BatchPhaseCompleted {
+		t.Fatal("completed batch phase changed")
+	}
+	if latest.Status.ForceFireReceipt == nil || latest.Status.ForceFireReceipt.Disposition != string(ForceFireIgnored) {
+		t.Fatal("completed batch outcome was not persisted")
+	}
+	var runs tektonv1.PipelineRunList
+	if err := c.List(context.Background(), &runs); err != nil {
+		t.Fatal(err)
+	}
+	if len(runs.Items) != 1 || runs.Items[0].Name != plr.Name {
+		t.Fatal("completed batch created or changed a PipelineRun")
+	}
+}
+
+func TestForceFireLifecycleCompletedBatchDoesNotHideBlockedBatch(t *testing.T) {
+	nc, _, builder := forceFireLifecycleFixture(t)
+	completedAt := metav1.Now()
+	nc.Status.ActiveBatches = append(nc.Status.ActiveBatches, v1beta2.ActiveBatch{
+		BatchID: "target_completed", Target: "target", Phase: v1beta2.BatchPhaseCompleted, CompletedAt: &completedAt,
+	})
+	c := builder.Build()
+
+	result, err := ProcessForceFireActionResult(context.Background(), c, nc)
+	if err != nil || result.Disposition != ForceFireApplied {
+		t.Fatalf("completed batch hid fireable blocked batch: %+v, %v", result, err)
+	}
+	latest := getForceFireConfig(t, c, nc)
+	if latest.Status.ActiveBatches[0].Phase != v1beta2.BatchPhaseFiring {
+		t.Fatal("blocked batch was not fired")
+	}
+	if latest.Status.ActiveBatches[1].Phase != v1beta2.BatchPhaseCompleted {
+		t.Fatal("completed batch was changed")
+	}
+}
+
+func TestForceFireLifecycleFiringReplayIsApplied(t *testing.T) {
+	nc, _, builder := forceFireLifecycleFixture(t)
+	c := builder.Build()
+
+	if _, err := ProcessForceFireActionResult(context.Background(), c, nc); err != nil {
+		t.Fatalf("initial force-fire failed: %v", err)
+	}
+	result, err := ProcessForceFireActionResult(context.Background(), c, getForceFireConfig(t, c, nc))
+	if err != nil || result.Disposition != ForceFireApplied {
+		t.Fatalf("firing replay did not preserve applied outcome: %+v, %v", result, err)
 	}
 }
 
