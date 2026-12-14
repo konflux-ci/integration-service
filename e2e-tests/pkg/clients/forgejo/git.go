@@ -3,6 +3,7 @@ package forgejo
 import (
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -23,7 +24,7 @@ func (fc *ForgejoClient) CreateBranch(projectID, newBranchName, baseBranch strin
 
 	_, resp, err := fc.client.CreateBranch(owner, repo, opts)
 	if err != nil {
-		return fmt.Errorf("failed to create branch %s in project %s: %w", newBranchName, projectID, err)
+		return fc.httpError(resp, fmt.Errorf("failed to create branch %s in project %s: %w", newBranchName, projectID, err))
 	}
 	if resp != nil && resp.StatusCode != http.StatusCreated {
 		return fmt.Errorf("unexpected status code when creating branch %s: %d", newBranchName, resp.StatusCode)
@@ -49,7 +50,7 @@ func (fc *ForgejoClient) ExistsBranch(projectID, branchName string) (bool, error
 		if resp != nil && resp.StatusCode == http.StatusNotFound {
 			return false, nil
 		}
-		return false, err
+		return false, fc.httpError(resp, err)
 	}
 	return true, nil
 }
@@ -58,9 +59,9 @@ func (fc *ForgejoClient) ExistsBranch(projectID, branchName string) (bool, error
 func (fc *ForgejoClient) DeleteBranch(projectID, branchName string) error {
 	owner, repo := splitProjectID(projectID)
 
-	_, _, err := fc.client.DeleteRepoBranch(owner, repo, branchName)
+	_, resp, err := fc.client.DeleteRepoBranch(owner, repo, branchName)
 	if err != nil {
-		return fmt.Errorf("failed to delete branch %s: %w", branchName, err)
+		return fc.httpError(resp, fmt.Errorf("failed to delete branch %s: %w", branchName, err))
 	}
 	return nil
 }
@@ -77,9 +78,9 @@ func (fc *ForgejoClient) GetPullRequests(projectID string) ([]*forgejo.PullReque
 		},
 	}
 
-	prs, _, err := fc.client.ListRepoPullRequests(owner, repo, opts)
+	prs, resp, err := fc.client.ListRepoPullRequests(owner, repo, opts)
 	if err != nil {
-		return nil, err
+		return nil, fc.httpError(resp, err)
 	}
 	return prs, nil
 }
@@ -95,9 +96,9 @@ func (fc *ForgejoClient) CreatePullRequest(projectID, title, body, head, base st
 		Base:  base,
 	}
 
-	pr, _, err := fc.client.CreatePullRequest(owner, repo, opts)
+	pr, resp, err := fc.client.CreatePullRequest(owner, repo, opts)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create pull request: %w", err)
+		return nil, fc.httpError(resp, fmt.Errorf("failed to create pull request: %w", err))
 	}
 	return pr, nil
 }
@@ -110,17 +111,17 @@ func (fc *ForgejoClient) MergePullRequest(projectID string, prNumber int64) (*fo
 		Style: forgejo.MergeStyleMerge,
 	}
 
-	success, _, err := fc.client.MergePullRequest(owner, repo, prNumber, opts)
+	success, resp, err := fc.client.MergePullRequest(owner, repo, prNumber, opts)
 	if err != nil {
-		return nil, fmt.Errorf("failed to merge pull request: %w", err)
+		return nil, fc.httpError(resp, fmt.Errorf("failed to merge pull request: %w", err))
 	}
 	if !success {
 		return nil, fmt.Errorf("merge was not successful")
 	}
 
-	pr, _, err := fc.client.GetPullRequest(owner, repo, prNumber)
+	pr, resp, err := fc.client.GetPullRequest(owner, repo, prNumber)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get merged pull request: %w", err)
+		return nil, fc.httpError(resp, fmt.Errorf("failed to get merged pull request: %w", err))
 	}
 	return pr, nil
 }
@@ -144,7 +145,8 @@ func (fc *ForgejoClient) UpdatePullRequestBranch(projectID string, prNumber int6
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status code when updating PR branch #%d: %d", prNumber, resp.StatusCode)
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("unexpected status code when updating PR branch #%d: %d: %s", prNumber, resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
 	return nil
 }
@@ -158,9 +160,9 @@ func (fc *ForgejoClient) ClosePullRequest(projectID string, prNumber int64) erro
 		State: &state,
 	}
 
-	_, _, err := fc.client.EditPullRequest(owner, repo, prNumber, opts)
+	_, resp, err := fc.client.EditPullRequest(owner, repo, prNumber, opts)
 	if err != nil {
-		return fmt.Errorf("failed to close pull request %d: %w", prNumber, err)
+		return fc.httpError(resp, fmt.Errorf("failed to close pull request %d: %w", prNumber, err))
 	}
 	return nil
 }
@@ -177,9 +179,9 @@ func (fc *ForgejoClient) CreateFile(projectID, pathToFile, content, branchName s
 		Content: base64.StdEncoding.EncodeToString([]byte(content)),
 	}
 
-	fileResp, _, err := fc.client.CreateFile(owner, repo, pathToFile, opts)
+	fileResp, resp, err := fc.client.CreateFile(owner, repo, pathToFile, opts)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create file %s: %w", pathToFile, err)
+		return nil, fc.httpError(resp, fmt.Errorf("failed to create file %s: %w", pathToFile, err))
 	}
 	return fileResp, nil
 }
@@ -188,9 +190,9 @@ func (fc *ForgejoClient) CreateFile(projectID, pathToFile, content, branchName s
 func (fc *ForgejoClient) GetFile(projectID, pathToFile, branchName string) (string, *forgejo.ContentsResponse, error) {
 	owner, repo := splitProjectID(projectID)
 
-	cr, _, err := fc.client.GetContents(owner, repo, branchName, pathToFile)
+	cr, resp, err := fc.client.GetContents(owner, repo, branchName, pathToFile)
 	if err != nil {
-		return "", nil, fmt.Errorf("failed to get file %s: %w", pathToFile, err)
+		return "", nil, fc.httpError(resp, fmt.Errorf("failed to get file %s: %w", pathToFile, err))
 	}
 	if cr == nil || cr.Content == nil {
 		return "", cr, nil
@@ -210,9 +212,9 @@ func (fc *ForgejoClient) DeleteWebhooks(projectID, clusterAppDomain string) erro
 
 	owner, repo := splitProjectID(projectID)
 
-	hooks, _, err := fc.client.ListRepoHooks(owner, repo, forgejo.ListHooksOptions{})
+	hooks, resp, err := fc.client.ListRepoHooks(owner, repo, forgejo.ListHooksOptions{})
 	if err != nil {
-		return fmt.Errorf("failed to list webhooks: %w", err)
+		return fc.httpError(resp, fmt.Errorf("failed to list webhooks: %w", err))
 	}
 
 	for _, hook := range hooks {
@@ -220,9 +222,9 @@ func (fc *ForgejoClient) DeleteWebhooks(projectID, clusterAppDomain string) erro
 			continue
 		}
 		if urlStr, ok := hook.Config["url"]; ok && strings.Contains(urlStr, clusterAppDomain) {
-			_, err := fc.client.DeleteRepoHook(owner, repo, hook.ID)
+			resp, err := fc.client.DeleteRepoHook(owner, repo, hook.ID)
 			if err != nil {
-				return fmt.Errorf("failed to delete webhook (ID: %d): %w", hook.ID, err)
+				return fc.httpError(resp, fmt.Errorf("failed to delete webhook (ID: %d): %w", hook.ID, err))
 			}
 			break
 		}
@@ -281,11 +283,11 @@ func (fc *ForgejoClient) ForkRepository(sourceProjectID, targetProjectID string)
 			// so retry it as well.
 			forkedRepo, retryResp, retryErr := fc.createForkWithRetry(sourceOwner, sourceRepo, targetOwner, targetRepo)
 			if retryErr != nil {
-				return nil, fmt.Errorf("error forking project %s to %s after removing stale fork (HTTP %d): %w", sourceProjectID, targetProjectID, statusCodeOf(retryResp), retryErr)
+				return nil, fc.httpError(retryResp, fmt.Errorf("error forking project %s to %s after removing stale fork: %w", sourceProjectID, targetProjectID, retryErr))
 			}
 			return forkedRepo, nil
 		}
-		return nil, fmt.Errorf("error forking project %s to %s: %w", sourceProjectID, targetProjectID, err)
+		return nil, fc.httpError(resp, fmt.Errorf("error forking project %s to %s: %w", sourceProjectID, targetProjectID, err))
 	}
 	return forkedRepo, nil
 }
@@ -321,7 +323,7 @@ func (fc *ForgejoClient) DeleteRepository(projectID string) error {
 		if resp != nil && resp.StatusCode == http.StatusNotFound {
 			return nil
 		}
-		return fmt.Errorf("failed to delete repository %s (HTTP %d): %w", projectID, statusCodeOf(resp), err)
+		return fc.httpError(resp, fmt.Errorf("failed to delete repository %s: %w", projectID, err))
 	}
 	return nil
 }
@@ -332,6 +334,23 @@ func statusCodeOf(resp *forgejo.Response) int {
 		return 0
 	}
 	return resp.StatusCode
+}
+
+// httpError enriches err with the HTTP status code and the request method and
+// path from resp. Codeberg blanks error response bodies for non-admin callers (Forgejo
+// services/context/api.go), so a server-side 500 surfaces as an empty error
+// that is indistinguishable from any other failure; the status and request
+// details are the remaining diagnosable signal (STONEINTG-1952). The SDK error
+// message itself (which carries the response body when one is present) is
+// preserved via %w.
+func (fc *ForgejoClient) httpError(resp *forgejo.Response, err error) error {
+	if err == nil {
+		return nil
+	}
+	if resp == nil || resp.Response == nil || resp.Request == nil {
+		return err
+	}
+	return fmt.Errorf("HTTP %d %s %s: %w", resp.StatusCode, resp.Request.Method, resp.Request.URL.Path, err)
 }
 
 // serverErrorRetryAttempts is the number of attempts made when a Forgejo API
@@ -372,7 +391,7 @@ func (fc *ForgejoClient) DeleteRepositoryIfExists(projectID string) error {
 		if resp != nil && resp.StatusCode == http.StatusNotFound {
 			return nil
 		}
-		return fmt.Errorf("error checking if repository exists: %w", err)
+		return fc.httpError(resp, fmt.Errorf("error checking if repository exists: %w", err))
 	}
 	return fc.DeleteRepository(projectID)
 }
