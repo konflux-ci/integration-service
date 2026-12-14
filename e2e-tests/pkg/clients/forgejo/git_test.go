@@ -71,11 +71,14 @@ func TestDeleteRepository(t *testing.T) {
 			wantRequests: 3,
 		},
 		{
+			// STONEINTG-1952: Codeberg blanks the 500 response body for
+			// non-admin callers; the error must still carry the HTTP status and
+			// the request method and path so the failure is diagnosable.
 			name:             "persistent 500 gives up after three attempts",
 			statuses:         []int{http.StatusInternalServerError, http.StatusInternalServerError, http.StatusInternalServerError},
 			wantErr:          true,
 			wantRequests:     3,
-			wantErrorMessage: "HTTP 500",
+			wantErrorMessage: "HTTP 500 DELETE /api/v1/repos/test-org/test-repo",
 		},
 		{
 			name:         "4xx is not retried",
