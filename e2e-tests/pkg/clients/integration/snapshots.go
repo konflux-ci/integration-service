@@ -10,8 +10,10 @@ import (
 	"github.com/konflux-ci/integration-service/e2e-tests/pkg/utils"
 	"github.com/konflux-ci/integration-service/gitops"
 	intgteststat "github.com/konflux-ci/integration-service/pkg/integrationteststatus"
+	"github.com/konflux-ci/integration-service/pkg/keys"
 	tektonconsts "github.com/konflux-ci/integration-service/tekton/consts"
 	ginkgo "github.com/onsi/ginkgo/v2"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -91,8 +93,41 @@ func (i *IntegrationController) GetSnapshot(snapshotName, pipelineRunName, compo
 }
 
 // DeleteSnapshot removes given snapshot from specified namespace.
+// A NotFound error is treated as success: the snapshot garbage collector
+// (cmd/snapshotgc) may delete a merged or cancelled PR snapshot at any time,
+// including between the PR merge and the test teardown (STONEINTG-1952).
 func (i *IntegrationController) DeleteSnapshot(hasSnapshot *appstudioApi.Snapshot, namespace string) error {
-	return i.KubeRest().Delete(context.Background(), hasSnapshot)
+	if hasSnapshot == nil {
+		return nil
+	}
+	if err := i.KubeRest().Delete(context.Background(), hasSnapshot); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("failed to delete snapshot %s/%s: %w", namespace, hasSnapshot.Name, err)
+	}
+	return nil
+}
+
+// KeepSnapshot annotates the snapshot with keep-snapshot=true so the snapshot
+// garbage collector does not delete it while the e2e suite is still using it
+// (STONEINTG-1952). It is best-effort: a failed patch is logged but does not
+// fail the test, and the DeleteSnapshot teardown tolerates a GC deletion.
+func (i *IntegrationController) KeepSnapshot(snapshot *appstudioApi.Snapshot, namespace string) {
+	if snapshot == nil {
+		return
+	}
+	annotation := keys.Test("keep-snapshot")
+	if snapshot.Annotations[annotation.Old] == "true" || snapshot.Annotations[annotation.New] == "true" {
+		return
+	}
+	updated := snapshot.DeepCopy()
+	if updated.Annotations == nil {
+		updated.Annotations = map[string]string{}
+	}
+	updated.Annotations[annotation.Old] = "true"
+	if err := i.KubeRest().Patch(context.Background(), updated, client.MergeFrom(snapshot)); err != nil {
+		ginkgo.GinkgoWriter.Printf("unable to annotate snapshot %s/%s with keep-snapshot: %v\n", namespace, snapshot.Name, err)
+		return
+	}
+	snapshot.Annotations = updated.Annotations
 }
 
 // PatchSnapshot patches the given snapshot with the provided patch.
@@ -113,6 +148,11 @@ func (i *IntegrationController) WaitForSnapshotToGetCreated(snapshotName, pipeli
 		}
 		return true, nil
 	})
+
+	if err == nil {
+		// Protect the snapshot from the GC for as long as the suite uses it.
+		i.KeepSnapshot(snapshot, testNamespace)
+	}
 
 	return snapshot, err
 }

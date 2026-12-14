@@ -586,6 +586,8 @@ func waitForGroupSnapshotWithInfo(f *framework.Framework, applicationName, names
 		}
 		return fmt.Errorf("no group snapshot for application %s contains expected substrings %v", applicationName, expectedSubstrings)
 	}, 30*time.Minute, 30*time.Second).Should(gomega.Succeed(), "Timeout while waiting for group snapshot creation")
+	// Protect the group snapshot from the GC for as long as the suite uses it (STONEINTG-1952).
+	f.AsKubeAdmin.IntegrationController.KeepSnapshot(selected, namespace)
 	return selected
 }
 
