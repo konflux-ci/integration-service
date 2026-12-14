@@ -94,12 +94,19 @@ var _ = framework.IntegrationServiceSuiteDescribe("Forgejo Status Reporting of I
 		})
 
 		ginkgo.AfterAll(func() {
-			if !ginkgo.CurrentSpecReport().Failed() {
+			// Always remove the fork. Forgejo allows one fork per org per source
+			// repo, so a fork leaked by a failed run makes the next run fail with
+			// 409 (STONEINTG-1952). Deletion is best-effort so a Codeberg error
+			// does not mask the original test failure.
+			if gitClient != nil && reportingRepository != "" {
 				if mrID != 0 {
-					_ = gitClient.DeleteBranchAndClosePullRequest(reportingRepository, mrID)
+					if err := gitClient.DeleteBranchAndClosePullRequest(reportingRepository, mrID); err != nil {
+						ginkgo.GinkgoWriter.Printf("failed to close pull request #%d in %s: %v\n", mrID, reportingRepository, err)
+					}
 				}
-
-				gomega.Expect(gitClient.DeleteRepositoryIfExists(reportingRepository)).To(gomega.Succeed())
+				if err := gitClient.DeleteRepositoryIfExists(reportingRepository); err != nil {
+					ginkgo.GinkgoWriter.Printf("failed to delete repository %s: %v\n", reportingRepository, err)
+				}
 			}
 
 			if !ginkgo.CurrentSpecReport().Failed() {
