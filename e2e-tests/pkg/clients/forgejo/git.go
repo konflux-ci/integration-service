@@ -238,10 +238,9 @@ func (fc *ForgejoClient) ForkRepository(sourceProjectID, targetProjectID string)
 	sourceOwner, sourceRepo := splitProjectID(sourceProjectID)
 	targetOwner, targetRepo := splitProjectID(targetProjectID)
 
-	forkedRepo, resp, err := fc.client.CreateFork(sourceOwner, sourceRepo, forgejo.CreateForkOption{
-		Organization: &targetOwner,
-		Name:         &targetRepo,
-	})
+	// Codeberg intermittently returns transient 500s on repo writes
+	// (STONEINTG-1952), so retry the fork creation on 5xx.
+	forkedRepo, resp, err := fc.createForkWithRetry(sourceOwner, sourceRepo, targetOwner, targetRepo)
 	if err != nil {
 		if resp != nil && resp.StatusCode == http.StatusConflict {
 			// Forgejo enforces one fork per org per source repo. A stale fork from a
@@ -263,7 +262,7 @@ func (fc *ForgejoClient) ForkRepository(sourceProjectID, targetProjectID string)
 				for _, f := range forks {
 					if strings.HasPrefix(f.FullName, prefix) {
 						staleName := strings.TrimPrefix(f.FullName, prefix)
-						if _, delErr := fc.client.DeleteRepo(targetOwner, staleName); delErr != nil {
+						if delErr := fc.DeleteRepository(targetOwner + "/" + staleName); delErr != nil {
 							return nil, fmt.Errorf("failed to delete stale fork %s: %w", f.FullName, delErr)
 						}
 						deleted = true
@@ -277,13 +276,12 @@ func (fc *ForgejoClient) ForkRepository(sourceProjectID, targetProjectID string)
 			if !deleted {
 				return nil, fmt.Errorf("fork of %s conflicts in %s but no matching fork found in fork list", sourceProjectID, targetOwner)
 			}
-			// Retry now that the stale fork is gone.
-			forkedRepo, _, retryErr := fc.client.CreateFork(sourceOwner, sourceRepo, forgejo.CreateForkOption{
-				Organization: &targetOwner,
-				Name:         &targetRepo,
-			})
+			// Retry now that the stale fork is gone. A Codeberg 5xx here would
+			// otherwise fail BeforeAll and skip the whole suite (STONEINTG-1952),
+			// so retry it as well.
+			forkedRepo, retryResp, retryErr := fc.createForkWithRetry(sourceOwner, sourceRepo, targetOwner, targetRepo)
 			if retryErr != nil {
-				return nil, fmt.Errorf("error forking project %s to %s after removing stale fork: %w", sourceProjectID, targetProjectID, retryErr)
+				return nil, fmt.Errorf("error forking project %s to %s after removing stale fork (HTTP %d): %w", sourceProjectID, targetProjectID, statusCodeOf(retryResp), retryErr)
 			}
 			return forkedRepo, nil
 		}
@@ -292,18 +290,77 @@ func (fc *ForgejoClient) ForkRepository(sourceProjectID, targetProjectID string)
 	return forkedRepo, nil
 }
 
-// DeleteRepository deletes a repository.
+// createForkWithRetry calls CreateFork, retrying with backoff on 5xx responses.
+func (fc *ForgejoClient) createForkWithRetry(sourceOwner, sourceRepo, targetOwner, targetRepo string) (*forgejo.Repository, *forgejo.Response, error) {
+	var (
+		forkedRepo *forgejo.Repository
+		resp       *forgejo.Response
+		err        error
+	)
+	resp, err = fc.retryOnServerError(func() (*forgejo.Response, error) {
+		var createErr error
+		forkedRepo, resp, createErr = fc.client.CreateFork(sourceOwner, sourceRepo, forgejo.CreateForkOption{
+			Organization: &targetOwner,
+			Name:         &targetRepo,
+		})
+		return resp, createErr
+	})
+	return forkedRepo, resp, err
+}
+
+// DeleteRepository deletes a repository. A 404 is treated as success: there is
+// nothing to delete. 5xx responses are retried with backoff because Codeberg
+// intermittently returns transient 500s on repo writes (STONEINTG-1952).
 func (fc *ForgejoClient) DeleteRepository(projectID string) error {
 	owner, repo := splitProjectID(projectID)
 
-	_, err := fc.client.DeleteRepo(owner, repo)
+	resp, err := fc.retryOnServerError(func() (*forgejo.Response, error) {
+		return fc.client.DeleteRepo(owner, repo)
+	})
 	if err != nil {
-		if strings.Contains(err.Error(), "404") {
+		if resp != nil && resp.StatusCode == http.StatusNotFound {
 			return nil
 		}
-		return fmt.Errorf("failed to delete repository %s: %w", projectID, err)
+		return fmt.Errorf("failed to delete repository %s (HTTP %d): %w", projectID, statusCodeOf(resp), err)
 	}
 	return nil
+}
+
+// statusCodeOf returns resp's HTTP status code, or 0 when resp is nil.
+func statusCodeOf(resp *forgejo.Response) int {
+	if resp == nil || resp.Response == nil {
+		return 0
+	}
+	return resp.StatusCode
+}
+
+// serverErrorRetryAttempts is the number of attempts made when a Forgejo API
+// call fails with a 5xx HTTP status.
+const serverErrorRetryAttempts = 3
+
+// serverErrorRetryBackoff is the base delay between 5xx retries; it is
+// multiplied by the attempt number (2s, 4s, ...). It is a variable so tests
+// can shorten it.
+var serverErrorRetryBackoff = 2 * time.Second
+
+// retryOnServerError calls fn and retries it with backoff while it fails with a
+// 5xx HTTP status. Non-5xx errors (including 4xx) are returned immediately.
+func (fc *ForgejoClient) retryOnServerError(fn func() (*forgejo.Response, error)) (*forgejo.Response, error) {
+	var resp *forgejo.Response
+	var err error
+	for attempt := 1; attempt <= serverErrorRetryAttempts; attempt++ {
+		resp, err = fn()
+		if err == nil {
+			return resp, nil
+		}
+		if statusCodeOf(resp) < http.StatusInternalServerError {
+			return resp, err
+		}
+		if attempt < serverErrorRetryAttempts {
+			time.Sleep(time.Duration(attempt) * serverErrorRetryBackoff)
+		}
+	}
+	return resp, err
 }
 
 // DeleteRepositoryIfExists deletes a repository if it exists.
