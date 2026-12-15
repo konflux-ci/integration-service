@@ -29,7 +29,8 @@ replace (
 	// The version of client-go should align with other k8s.io dependencies to avoid compatibility issues.
 	k8s.io/client-go => k8s.io/client-go v0.35.3
 	k8s.io/component-base => k8s.io/component-base v0.35.3
-
+	// knative.dev/pkg: pinned to v0.0.0-20240416... because newer versions
+	// removed the metrics sub-package that this codebase imports.
 	knative.dev/pkg => knative.dev/pkg v0.0.0-20240416145024-0f34a8815650
 )
 
