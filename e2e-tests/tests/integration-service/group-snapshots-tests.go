@@ -78,11 +78,11 @@ var _ = framework.IntegrationServiceSuiteDescribe("Creation of group snapshots f
 				ginkgo.Skip("Using private cluster (not reachable from Github), skipping...")
 			}
 
-			applicationName = createApp(*f, testNamespace)
+			applicationName = createApplication(*f, testNamespace)
 			multiComponentBaseBranchName = fmt.Sprintf("prebuilt-group-base-%s", utils.GenerateRandomString(6))
 			multiComponentPRBranchName = fmt.Sprintf("prebuilt-group-pr-%s", utils.GenerateRandomString(6))
 
-			integrationTestScenarioPass, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("", applicationName, testNamespace, gitURL, revision, pathInRepoPassPipelinerun, "pipelinerun", []string{}, nil)
+			integrationTestScenarioPass, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("", applicationName, testNamespace, gitURL, revision, pathInRepoPassPipelinerun, "pipelinerun", []string{}, nil, false)
 			gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
 		})
 
@@ -320,7 +320,7 @@ var _ = framework.IntegrationServiceSuiteDescribe("Creation of group snapshots f
 					RepoURL:      componentGitSourceURLForGroupIntegration,
 					GitProvider:  gitops.PipelineAsCodeGitHubProviderType,
 					TimeOffset:   5 * time.Minute,
-				})
+				}, false)
 				gomega.Expect(err).NotTo(gomega.HaveOccurred(), "Failed to create Component C push PipelineRun from pre-built artifact")
 				_, err = f.AsKubeDeveloper.IntegrationController.WaitForSnapshotToGetCreated("", clonePushPLR.Name, componentC.Name, testNamespace)
 				gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
@@ -456,7 +456,7 @@ var _ = framework.IntegrationServiceSuiteDescribe("Creation of group snapshots f
 
 		ginkgo.When("IntegrationTestScenario reference to task as pipelinerun resolution", func() {
 			ginkgo.BeforeAll(func() {
-				invalidIntegrationTestScenario, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("", applicationName, testNamespace, gitURL, revision, pathInRepoPass, "pipelinerun", []string{"application"}, nil)
+				invalidIntegrationTestScenario, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("", applicationName, testNamespace, gitURL, revision, pathInRepoPass, "pipelinerun", []string{"application"}, nil, false)
 				gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
 			})
 
@@ -554,7 +554,7 @@ func applyGroupSnapshotPrebuiltBuildPLR(f *framework.Framework, namespace, appli
 		RepoURL:           repoURL,
 		GitProvider:       gitops.PipelineAsCodeGitHubProviderType,
 		TimeOffset:        offset,
-	})
+	}, false)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred(), "Failed to create group snapshot PipelineRun from pre-built artifact")
 	return plr
 }

@@ -56,7 +56,7 @@ var _ = framework.IntegrationServiceSuiteDescribe("Github Status Reporting of In
 			prNumber, prHeadSha, prBranchName, err = createEphemeralStatusReportingPullRequest(f, testNamespace, componentName)
 			gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
 
-			applicationName = createApp(*f, testNamespace)
+			applicationName = createApplication(*f, testNamespace)
 
 			githubToken := utils.GetEnv(constants.GITHUB_TOKEN_ENV, "")
 			gomega.Expect(githubToken).ShouldNot(gomega.BeEmpty(), fmt.Sprintf("'%s' env var is not set", constants.GITHUB_TOKEN_ENV))
@@ -70,16 +70,16 @@ var _ = framework.IntegrationServiceSuiteDescribe("Github Status Reporting of In
 			}, time.Minute*2, time.Second*5).Should(gomega.Succeed(),
 				fmt.Sprintf("Application %s should be available in namespace %s", applicationName, testNamespace))
 
-			component = createComponentWithoutPACMergeRequestForRepo(*f, testNamespace, applicationName, componentName, componentGitSourceURLForStatusReporting, componentDefaultBranch)
+			component = createComponentWithoutPACMergeRequestForRepoApplication(*f, testNamespace, applicationName, componentName, componentGitSourceURLForStatusReporting, componentDefaultBranch)
 			gomega.Eventually(func() error {
 				_, err := f.AsKubeAdmin.TektonController.GetRepositoryParams(componentName, testNamespace)
 				return err
 			}, time.Minute*5, time.Second*5).Should(gomega.Succeed(),
 				fmt.Sprintf("timed out waiting for PaC Repository CR for component %s in namespace %s", componentName, testNamespace))
 
-			integrationTestScenarioPass, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("", applicationName, testNamespace, gitURL, revision, pathInRepoPass, "", []string{}, nil)
+			integrationTestScenarioPass, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("", applicationName, testNamespace, gitURL, revision, pathInRepoPass, "", []string{}, nil, false)
 			gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
-			integrationTestScenarioFail, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("", applicationName, testNamespace, gitURL, revision, pathInRepoFail, "", []string{}, nil)
+			integrationTestScenarioFail, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("", applicationName, testNamespace, gitURL, revision, pathInRepoFail, "", []string{}, nil, false)
 			gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
 			integrationTestScenarioOptional, err = f.AsKubeAdmin.IntegrationController.CreateOptionalIntegrationTestScenario("", applicationName, testNamespace, gitURL, revision, pathInRepoFail, "", []string{})
 			gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
@@ -87,7 +87,7 @@ var _ = framework.IntegrationServiceSuiteDescribe("Github Status Reporting of In
 
 		ginkgo.AfterAll(func() {
 			if !ginkgo.CurrentSpecReport().Failed() {
-				cleanup(*f, testNamespace, applicationName, componentName, snapshotPush)
+				cleanupApplication(*f, testNamespace, applicationName, componentName, snapshotPush)
 			}
 
 			if prNumber != 0 {
@@ -393,5 +393,5 @@ func applyPrebuiltStatusReportingBuildPLR(f *framework.Framework, namespace, app
 	if spec.GitProvider == "" {
 		spec.GitProvider = gitops.PipelineAsCodeGitHubProviderType
 	}
-	return applyPrebuiltBuildPLR(f, namespace, applicationName, componentName, spec)
+	return applyPrebuiltBuildPLR(f, namespace, applicationName, componentName, spec, false)
 }
