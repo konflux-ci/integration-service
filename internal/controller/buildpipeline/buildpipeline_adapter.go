@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -2076,7 +2077,7 @@ func (a *Adapter) emitBuildTimingSpans() {
 func (a *Adapter) applyStaleReferencesStatusCondition(nudgeConfig *v1beta2.NudgeConfig, namespace string) (bool, error) {
 	nudges := nudgeConfig.Spec.Nudges
 	existingStatusCondition := meta.FindStatusCondition(nudgeConfig.Status.Conditions, h.StaleReferencesStatusCondition)
-	if len(nudges) == 0 && existingStatusCondition != nil && existingStatusCondition.Status == metav1.ConditionFalse {
+	if len(nudges) == 0 && existingStatusCondition != nil && existingStatusCondition.Status == metav1.ConditionFalse && nudgeConfig.Status.MissingReferences == nil {
 		return false, nil
 	}
 
@@ -2085,19 +2086,25 @@ func (a *Adapter) applyStaleReferencesStatusCondition(nudgeConfig *v1beta2.Nudge
 		return false, fmt.Errorf("failed to list Components in namespace %q: %w", namespace, err)
 	}
 
-	foundMissing, msg := h.FindMissingNudgeConfigReferences(*components, nudges, namespace)
+	missing := h.FindMissingNudgeConfigReferences(*components, nudges)
 	var newConditionStatus metav1.ConditionStatus
 	var newConditionReason string
-	if foundMissing {
+	var msg string
+	var missingReferences *v1beta2.MissingReferences
+	if missing.Found() {
 		newConditionStatus = metav1.ConditionTrue
 		newConditionReason = h.StaleReferencesDetectedReason
+		msg = missing.Message(namespace)
+		missingReferences = &v1beta2.MissingReferences{From: missing.From, To: missing.To}
 	} else {
 		newConditionStatus = metav1.ConditionFalse
 		newConditionReason = h.NoStaleReferencesReason
 		msg = "All Components referenced in the NudgeConfig are present, no stale references found."
 	}
 
-	staleReferencesChanged := existingStatusCondition == nil || (existingStatusCondition.Status != newConditionStatus || existingStatusCondition.Message != msg)
+	staleReferencesChanged := existingStatusCondition == nil || (existingStatusCondition.Status != newConditionStatus || existingStatusCondition.Message != msg) ||
+		!reflect.DeepEqual(nudgeConfig.Status.MissingReferences, missingReferences)
+	nudgeConfig.Status.MissingReferences = missingReferences
 	if staleReferencesChanged {
 		meta.SetStatusCondition(&nudgeConfig.Status.Conditions, metav1.Condition{
 			Type:    h.StaleReferencesStatusCondition,
