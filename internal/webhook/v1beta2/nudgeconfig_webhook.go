@@ -158,9 +158,10 @@ func (v *NudgeConfigCustomValidator) validateComponentsExist(ctx context.Context
 		return fmt.Errorf("failed to list Components in namespace %q: %w", namespace, err)
 	}
 
-	hasStaleReferences, msg := helpers.FindMissingNudgeConfigReferences(*components, nudges, namespace)
+	missing := helpers.FindMissingNudgeConfigReferences(*components, nudges)
 
-	if hasStaleReferences {
+	if missing.Found() {
+		msg := missing.Message(namespace)
 		nudgeconfiglog.V(1).Info(msg)
 		return errors.New(msg)
 	}

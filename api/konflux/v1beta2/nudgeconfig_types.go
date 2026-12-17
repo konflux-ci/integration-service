@@ -574,6 +574,33 @@ type NudgeConfigStatus struct {
 	// +kubebuilder:validation:MaxItems=360
 	// +optional
 	ActiveBatches []ActiveBatch `json:"activeBatches,omitempty"`
+
+	// MissingReferences lists the spec.nudges references whose Components no longer
+	// exist in the namespace, as structured from/to lists so consumers do not have
+	// to parse the StaleReferences condition message.
+	// Entries are component names, or component/version when the reference is
+	// version-scoped, deduplicated. The field is omitted when there are no stale
+	// references: absence of the field means all references are valid.
+	// Like the StaleReferences condition, it is refreshed by the build pipeline
+	// controller when it reconciles a build PipelineRun in the namespace.
+	// +optional
+	MissingReferences *MissingReferences `json:"missingReferences,omitempty"`
+}
+
+// MissingReferences holds the deduplicated missing 'from' and 'to' component
+// references of a NudgeConfig.
+type MissingReferences struct {
+	// From lists the missing 'from' component references.
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=4096
+	// +optional
+	From []string `json:"from,omitempty"`
+
+	// To lists the missing 'to' component references.
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=4096
+	// +optional
+	To []string `json:"to,omitempty"`
 }
 
 // +kubebuilder:object:root=true

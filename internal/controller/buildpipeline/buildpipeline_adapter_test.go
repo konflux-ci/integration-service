@@ -5348,6 +5348,9 @@ var _ = Describe("Pipeline Adapter", Ordered, func() {
 					g.Expect(cond.Reason).To(Equal(helpers.StaleReferencesDetectedReason))
 					g.Expect(cond.Message).To(ContainSubstring("missing 'from' component(s): other-component"))
 					g.Expect(cond.Message).To(ContainSubstring("missing 'to' component(s): ghost-component"))
+					g.Expect(updated.Status.MissingReferences).NotTo(BeNil())
+					g.Expect(updated.Status.MissingReferences.From).To(Equal([]string{"other-component"}))
+					g.Expect(updated.Status.MissingReferences.To).To(Equal([]string{"ghost-component"}))
 				}, time.Second*5).Should(Succeed())
 
 				Eventually(func(g Gomega) {
@@ -5483,6 +5486,9 @@ var _ = Describe("Pipeline Adapter", Ordered, func() {
 				g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 				g.Expect(cond.Reason).To(Equal(helpers.StaleReferencesDetectedReason))
 				g.Expect(cond.Message).To(ContainSubstring("missing 'to' component(s): missing-component"))
+				g.Expect(updated.Status.MissingReferences).NotTo(BeNil())
+				g.Expect(updated.Status.MissingReferences.From).To(BeEmpty())
+				g.Expect(updated.Status.MissingReferences.To).To(Equal([]string{"missing-component"}))
 			}, time.Second*5).Should(Succeed())
 		})
 
@@ -5520,6 +5526,7 @@ var _ = Describe("Pipeline Adapter", Ordered, func() {
 				g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 				g.Expect(cond.Reason).To(Equal(helpers.NoStaleReferencesReason))
 				g.Expect(cond.Message).To(Equal("All Components referenced in the NudgeConfig are present, no stale references found."))
+				g.Expect(updated.Status.MissingReferences).To(BeNil())
 			}, time.Second*5).Should(Succeed())
 		})
 
