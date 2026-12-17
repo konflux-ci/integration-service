@@ -49,3 +49,21 @@ func TestIntegrationTestScenarioOwner(t *testing.T) {
 		t.Fatalf("OwnerName() = %q, want empty", got)
 	}
 }
+
+func TestTimeoutAnnotations(t *testing.T) {
+	tests := map[string]string{
+		"pipeline": PipelineTimeoutAnnotation,
+		"tasks":    TasksTimeoutAnnotation,
+		"finally":  FinallyTimeoutAnnotation,
+	}
+	want := map[string]string{
+		"pipeline": "integration.konflux-ci.dev/pipeline_timeout",
+		"tasks":    "integration.konflux-ci.dev/tasks_timeout",
+		"finally":  "integration.konflux-ci.dev/finally_timeout",
+	}
+	for name, got := range tests {
+		if got != want[name] {
+			t.Errorf("%s timeout annotation = %q, want %q", name, got, want[name])
+		}
+	}
+}

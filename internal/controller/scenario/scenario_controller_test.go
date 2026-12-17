@@ -255,6 +255,28 @@ var _ = Describe("ScenarioController", Ordered, func() {
 		}, "5s").Should(Succeed())
 	})
 
+	It("prefers the konflux-ci.dev scenario when both API groups have the same name", func() {
+		name := types.NamespacedName{Namespace: "default", Name: "same-name-scenario"}
+		appstudioScenario := &v1beta2.IntegrationTestScenario{
+			ObjectMeta: metav1.ObjectMeta{Name: name.Name, Namespace: name.Namespace},
+			Spec:       v1beta2.IntegrationTestScenarioSpec{Application: "appstudio-application"},
+		}
+		konfluxScenario := &konfluxv1beta2.IntegrationTestScenario{
+			ObjectMeta: metav1.ObjectMeta{Name: name.Name, Namespace: name.Namespace},
+			Spec:       konfluxv1beta2.IntegrationTestScenarioSpec{ComponentGroup: "konflux-component-group"},
+		}
+		client := fake.NewClientBuilder().WithScheme(clientsetscheme.Scheme).
+			WithObjects(appstudioScenario, konfluxScenario).Build()
+		reconciler := NewScenarioReconciler(client, &logf.Log, clientsetscheme.Scheme)
+
+		loaded, err := reconciler.integrationTestScenario(ctx, name)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(loaded).NotTo(BeNil())
+		Expect(loaded.APIVersion).To(Equal(konfluxv1beta2.GroupVersion.String()))
+		Expect(loaded.Spec.ComponentGroup).To(Equal("konflux-component-group"))
+		Expect(loaded.Spec.Application).To(BeEmpty())
+	})
+
 	It("can Reconcile when scenario references non-existent application", func() {
 		failReq := ctrl.Request{
 			NamespacedName: types.NamespacedName{

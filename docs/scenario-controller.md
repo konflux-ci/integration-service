@@ -9,7 +9,7 @@ flowchart TD
   classDef Amber fill:#FFDEAD;
   classDef Green fill:#BDFFA4;
 
-  predicate((PREDICATE: <br>Monitor IntegrationTestScenario <br>& filter created events))
+  predicate((PREDICATE: <br>Monitor appstudio.redhat.com and konflux-ci.dev <br>IntegrationTestScenario resources <br>& filter created events))
 
   %% Node definitions
   check_sa{"ServiceAccount<br>konflux-integration-runner<br>exists?"}

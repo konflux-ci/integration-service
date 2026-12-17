@@ -20,6 +20,17 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+const (
+	// PipelineTimeoutAnnotation contains the pipeline timeout limit users can customize.
+	PipelineTimeoutAnnotation = TestLabelPrefix + "/pipeline_timeout"
+
+	// TasksTimeoutAnnotation contains the task timeout limit users can customize.
+	TasksTimeoutAnnotation = TestLabelPrefix + "/tasks_timeout"
+
+	// FinallyTimeoutAnnotation contains the finally timeout limit users can customize.
+	FinallyTimeoutAnnotation = TestLabelPrefix + "/finally_timeout"
+)
+
 // IntegrationTestScenarioSpec defines the desired state of IntegrationScenario
 // Exactly one of Application or ComponentGroup must be specified.
 type IntegrationTestScenarioSpec struct {
