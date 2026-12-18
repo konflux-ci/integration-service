@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -41,24 +42,26 @@ const nudgeOwnerKind = "PipelineRun"
 // requeues; the next pass creates a fresh object (STONEINTG-1907).
 var errStaleNudgeOwner = errors.New("nudge support object is owned by a previous PipelineRun of the same name")
 
-// ensurePendingPipelineRun creates plr with spec.status=PipelineRunPending and returns the
-// persisted object, so its UID can be used in the owner references of the nudge support objects.
-// Tekton creates no TaskRun while a PipelineRun is pending, which keeps the nudge from starting
-// before its Secret and ConfigMaps exist (a missing envFrom Secret makes Tekton fail the TaskRun
-// permanently). The caller starts the PipelineRun with startPendingPipelineRun once the support
-// objects exist.
+// ensureNudgePipelineRun creates plr and returns the persisted object, so its UID can be used in the
+// owner references of the nudge support objects.
+//
+// IS does not set or clear spec.status. tekton-kueue owns it: its webhook suspends the PipelineRun
+// on creation and its controller clears the field when the Workload is admitted, which is how the
+// queue limits how many PipelineRuns run. A component that clears it itself skips the queue, and
+// tekton-kueue then stops the PipelineRun because its Workload is not admitted. The pod instead
+// waits for the Secret and ConfigMaps it mounts if it starts before they exist (see
+// addNudgeSecretVolume).
 //
 // When a PipelineRun of that name already exists it is adopted instead: the name is derived from
 // the build PipelineRun UID or the batch ID, so an existing one is either this nudge's own object
 // from an earlier attempt or a duplicate fired by a retry. created reports which of the two
 // happened. The returned object is always the persisted one: the local object after an
 // AlreadyExists error carries no UID and an owner reference built from it would be rejected.
-func ensurePendingPipelineRun(ctx context.Context, c client.Client, plr *tektonv1.PipelineRun) (*tektonv1.PipelineRun, bool, error) {
+func ensureNudgePipelineRun(ctx context.Context, c client.Client, plr *tektonv1.PipelineRun) (*tektonv1.PipelineRun, bool, error) {
 	log := logger.FromContext(ctx)
 
-	plr.Spec.Status = tektonv1.PipelineRunSpecStatusPending
 	if err := c.Create(ctx, plr); err == nil {
-		log.Info("created pending nudge PipelineRun", "name", plr.Name)
+		log.Info("created nudge PipelineRun", "name", plr.Name)
 		return plr, true, nil
 	} else if !apierrors.IsAlreadyExists(err) {
 		return nil, false, err
@@ -73,8 +76,28 @@ func ensurePendingPipelineRun(ctx context.Context, c client.Client, plr *tektonv
 		return nil, false, fmt.Errorf("nudge PipelineRun %s is being deleted", key.Name)
 	}
 
-	log.Info("nudge PipelineRun already exists; adopting it", "name", key.Name, "pending", existing.IsPending())
+	log.Info("nudge PipelineRun already exists; adopting it", "name", key.Name, "queued", existing.IsPending())
 	return existing, false, nil
+}
+
+// createNudgeSupportObjects creates the Secret and ConfigMaps a nudge PipelineRun mounts, each owned
+// by the PipelineRun. caConfigMap is nil when the cluster has no CA bundle to inject. The objects
+// are independent of one another, so the first failure is returned and the caller retries the lot:
+// createOwnedObjectIfMissing leaves the ones that already exist as they are.
+func createNudgeSupportObjects(ctx context.Context, c client.Client, owner *tektonv1.PipelineRun,
+	secret *corev1.Secret, configMap, caConfigMap *corev1.ConfigMap) error {
+	if err := createOwnedObjectIfMissing(ctx, c, owner, secret); err != nil {
+		return fmt.Errorf("creating Secret %s: %w", secret.Name, err)
+	}
+	if err := createOwnedObjectIfMissing(ctx, c, owner, configMap); err != nil {
+		return fmt.Errorf("creating ConfigMap %s: %w", configMap.Name, err)
+	}
+	if caConfigMap != nil {
+		if err := createOwnedObjectIfMissing(ctx, c, owner, caConfigMap); err != nil {
+			return fmt.Errorf("creating CA ConfigMap %s: %w", caConfigMap.Name, err)
+		}
+	}
+	return nil
 }
 
 // createOwnedObjectIfMissing creates obj with a plain owner reference to owner or, when an object
@@ -149,42 +172,6 @@ func checkForStaleNudgeOwner(ctx context.Context, owner *tektonv1.PipelineRun, e
 	}
 
 	return errStaleNudgeOwner
-}
-
-// startPendingPipelineRun clears spec.status on a PipelineRun created by ensurePendingPipelineRun,
-// which starts it. It is a no-op for a PipelineRun that is not pending: an object created before
-// STONEINTG-1907 (and therefore already started) or one another actor has started already. The
-// field is patched with an optimistic lock, so a concurrent start by a second writer surfaces as a
-// conflict that RetryOnConflict turns into a no-op.
-func startPendingPipelineRun(ctx context.Context, c client.Client, plr *tektonv1.PipelineRun) error {
-	log := logger.FromContext(ctx)
-
-	if !plr.IsPending() {
-		return nil
-	}
-
-	key := types.NamespacedName{Name: plr.Name, Namespace: plr.Namespace}
-	if err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		current := &tektonv1.PipelineRun{}
-		if err := getWithNotFoundRetry(ctx, c, key, current); err != nil {
-			return err
-		}
-		if !current.IsPending() {
-			return nil
-		}
-		if current.DeletionTimestamp != nil {
-			return fmt.Errorf("nudge PipelineRun %s is being deleted", key.Name)
-		}
-		original := current.DeepCopy()
-		current.Spec.Status = ""
-		return c.Patch(ctx, current, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{}))
-	}); err != nil {
-		return err
-	}
-
-	plr.Spec.Status = ""
-	log.Info("started pending nudge PipelineRun", "name", plr.Name)
-	return nil
 }
 
 // getWithNotFoundRetry reads obj, retrying while the API reports it as missing. PipelineRuns and

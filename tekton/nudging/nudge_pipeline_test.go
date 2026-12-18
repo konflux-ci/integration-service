@@ -913,8 +913,8 @@ var _ = Describe("Nudge Pipeline", func() {
 			Expect(plrList.Items[0].Annotations[tektonconsts.NudgingCommitAnnotation]).To(Equal("aabbccddaabbccddaabbccddaabbccddaabbccdd"))
 		})
 
-		Context("volume and envFrom setup", func() {
-			It("mounts the config ConfigMap as a volume and the secret as envFrom", func() {
+		Context("volume setup", func() {
+			It("mounts the config ConfigMap and the Secret as volumes", func() {
 				err := nudging.CreateNudgePipelineRun(testCtx, fakeClient, nudgingPLR, targets, buildResult, false)
 				Expect(err).NotTo(HaveOccurred())
 
@@ -924,11 +924,10 @@ var _ = Describe("Nudge Pipeline", func() {
 
 				step := createdPLR.Spec.PipelineSpec.Tasks[0].TaskSpec.Steps[0]
 
-				// Verify envFrom references the secret with TOKEN_ prefix
-				Expect(step.EnvFrom).To(HaveLen(1))
-				Expect(step.EnvFrom[0].Prefix).To(Equal("TOKEN_"))
-				Expect(step.EnvFrom[0].SecretRef).NotTo(BeNil())
-				Expect(step.EnvFrom[0].SecretRef.Name).To(Equal(createdPLR.Name))
+				// The Secret is a volume, not envFrom, so a missing Secret makes the pod wait
+				// instead of failing the TaskRun, and the command exports its files as TOKEN_<key>.
+				Expect(step.EnvFrom).To(BeEmpty())
+				expectNudgeSecretMountedAsVolume(&createdPLR, createdPLR.Name)
 
 				// Verify volume mount for configs
 				var foundConfigMount bool

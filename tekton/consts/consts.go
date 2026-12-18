@@ -326,6 +326,15 @@ const (
 	// CaVolumeMountName is the volume name for the CA bundle
 	CaVolumeMountName = "trusted-ca"
 
+	// NudgeSecretVolumeName is the volume name under which the nudge Secret (tokens and registry
+	// credentials) is mounted in the Renovate container. It is a fixed name so it stays a valid
+	// DNS label whatever the PipelineRun name length.
+	NudgeSecretVolumeName = "nudge-secrets"
+
+	// NudgeSecretMountPath is where the nudge Secret is mounted in the Renovate container. Each key
+	// becomes a file that the Renovate command exports as the TOKEN_<key> environment variable.
+	NudgeSecretMountPath = "/secrets"
+
 	/*
 	 * Build-service PaC secret constants (for GitHub App auth)
 	 */
