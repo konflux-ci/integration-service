@@ -126,6 +126,10 @@ func setupCache(mgr ctrl.Manager) error {
 	if err := cache.SetupSnapshotCache(mgr); err != nil {
 		return err
 	}
+	// TODO: remove when we remove support for the old apiGroup
+	if err := cache.SetupKonfluxSnapshotCache(mgr); err != nil {
+		return err
+	}
 
 	if err := cache.SetupIntegrationTestScenarioCache(mgr); err != nil {
 		return err

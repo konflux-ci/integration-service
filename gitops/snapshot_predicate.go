@@ -17,7 +17,6 @@ limitations under the License.
 package gitops
 
 import (
-	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 )
@@ -67,7 +66,7 @@ func SnapshotTestAnnotationChangePredicate() predicate.Predicate {
 		// Create events are triggered upon service re-sync (either every 10hrs or every restart)
 		// This allows for recovery if an event is missed during those times
 		CreateFunc: func(createEvent event.CreateEvent) bool {
-			if snapshot, ok := createEvent.Object.(*applicationapiv1alpha1.Snapshot); ok {
+			if snapshot, ok := asCanonicalSnapshot(createEvent.Object); ok {
 				return !HaveAppStudioTestsFinished(snapshot) && HasOwnedAnnotation(snapshot, SnapshotTestsStatusAnnotation)
 			}
 			return false

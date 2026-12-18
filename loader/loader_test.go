@@ -2132,6 +2132,71 @@ var _ = Describe("Loader secret, service account, and repository fetches", func(
 	})
 })
 
+var _ = Describe("mergeSnapshotsPreferKonflux", func() {
+	// snap builds a canonical Snapshot identified by namespace/name, using Spec.Application as a
+	// marker so tests can tell which apiGroup a merged entry came from.
+	snap := func(namespace, name, marker string) oldapplicationapiv1alpha1.Snapshot {
+		return oldapplicationapiv1alpha1.Snapshot{
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+			Spec:       oldapplicationapiv1alpha1.SnapshotSpec{Application: marker},
+		}
+	}
+
+	It("returns only the appstudio snapshots when there are no konflux ones", func() {
+		appstudio := []oldapplicationapiv1alpha1.Snapshot{snap("ns", "a", "appstudio")}
+		merged := mergeSnapshotsPreferKonflux(ctx, appstudio, nil)
+		Expect(merged).To(HaveLen(1))
+		Expect(merged[0].Name).To(Equal("a"))
+		Expect(merged[0].Spec.Application).To(Equal("appstudio"))
+	})
+
+	It("returns only the konflux snapshots when there are no appstudio ones", func() {
+		konflux := []oldapplicationapiv1alpha1.Snapshot{snap("ns", "a", "konflux")}
+		merged := mergeSnapshotsPreferKonflux(ctx, nil, konflux)
+		Expect(merged).To(HaveLen(1))
+		Expect(merged[0].Name).To(Equal("a"))
+		Expect(merged[0].Spec.Application).To(Equal("konflux"))
+	})
+
+	It("appends konflux snapshots that do not collide with appstudio ones", func() {
+		appstudio := []oldapplicationapiv1alpha1.Snapshot{snap("ns", "a", "appstudio")}
+		konflux := []oldapplicationapiv1alpha1.Snapshot{snap("ns", "b", "konflux")}
+		merged := mergeSnapshotsPreferKonflux(ctx, appstudio, konflux)
+		Expect(merged).To(HaveLen(2))
+		names := []string{merged[0].Name, merged[1].Name}
+		Expect(names).To(ConsistOf("a", "b"))
+	})
+
+	It("prefers the konflux snapshot when the same namespace/name exists in both apiGroups", func() {
+		appstudio := []oldapplicationapiv1alpha1.Snapshot{
+			snap("ns", "dup", "appstudio"),
+			snap("ns", "only-appstudio", "appstudio"),
+		}
+		konflux := []oldapplicationapiv1alpha1.Snapshot{
+			snap("ns", "dup", "konflux"),
+			snap("ns", "only-konflux", "konflux"),
+		}
+		merged := mergeSnapshotsPreferKonflux(ctx, appstudio, konflux)
+		Expect(merged).To(HaveLen(3))
+
+		byName := map[string]oldapplicationapiv1alpha1.Snapshot{}
+		for _, s := range merged {
+			byName[s.Name] = s
+		}
+		// The duplicate is replaced in place by the konflux version.
+		Expect(byName["dup"].Spec.Application).To(Equal("konflux"))
+		Expect(byName["only-appstudio"].Spec.Application).To(Equal("appstudio"))
+		Expect(byName["only-konflux"].Spec.Application).To(Equal("konflux"))
+	})
+
+	It("does not treat same-name snapshots in different namespaces as duplicates", func() {
+		appstudio := []oldapplicationapiv1alpha1.Snapshot{snap("ns1", "same", "appstudio")}
+		konflux := []oldapplicationapiv1alpha1.Snapshot{snap("ns2", "same", "konflux")}
+		merged := mergeSnapshotsPreferKonflux(ctx, appstudio, konflux)
+		Expect(merged).To(HaveLen(2))
+	})
+})
+
 type errReader struct {
 	err error
 }

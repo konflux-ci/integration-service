@@ -20,10 +20,12 @@ import (
 	"context"
 
 	"github.com/go-logr/logr"
+	konfluxapiv1alpha1 "github.com/konflux-ci/application-api/api/konflux/v1alpha1"
 	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
 	"github.com/konflux-ci/integration-service/gitops"
 	"github.com/konflux-ci/integration-service/helpers"
 	"github.com/konflux-ci/integration-service/loader"
+	"github.com/konflux-ci/integration-service/pkg/conversion"
 	"github.com/konflux-ci/operator-toolkit/controller"
 	toolkitpredicates "github.com/konflux-ci/operator-toolkit/predicates"
 	toolkitutils "github.com/konflux-ci/operator-toolkit/utils"
@@ -32,6 +34,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 )
 
@@ -53,6 +56,9 @@ func NewStatusReportReconciler(client client.Client, logger *logr.Logger, scheme
 
 //+kubebuilder:rbac:groups=appstudio.redhat.com,resources=snapshots,verbs=get;list;watch
 //+kubebuilder:rbac:groups=appstudio.redhat.com,resources=snapshots/status,verbs=get
+// TODO: remove when we remove support for the old apiGroup
+//+kubebuilder:rbac:groups=konflux-ci.dev,resources=snapshots,verbs=get;list;watch
+//+kubebuilder:rbac:groups=konflux-ci.dev,resources=snapshots/status,verbs=get
 //+kubebuilder:rbac:groups=appstudio.redhat.com,resources=applications,verbs=get;list;watch
 //+kubebuilder:rbac:groups=appstudio.redhat.com,resources=applications/status,verbs=get
 //+kubebuilder:rbac:groups="",resources=secrets,verbs=get
@@ -66,15 +72,27 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	logger.Info("start to process snapshot test status since there is change in annotation test.appstudio.openshift.io/status", "snapshot", req.NamespacedName)
 
+	// Default to the konflux-ci.dev Snapshot and convert it to the canonical type.
+	// TODO: remove when we remove support for the old apiGroup
 	snapshot := &applicationapiv1alpha1.Snapshot{}
-	err := r.Get(ctx, req.NamespacedName, snapshot)
+	konfluxSnapshot := &konfluxapiv1alpha1.Snapshot{}
+	err := r.Get(ctx, req.NamespacedName, konfluxSnapshot)
 	if err != nil {
-		logger.Error(err, "Failed to get snapshot for", "req", req.NamespacedName)
-		if errors.IsNotFound(err) {
-			return ctrl.Result{}, nil
+		if !errors.IsNotFound(err) {
+			logger.Error(err, "Failed to get snapshot for", "req", req.NamespacedName)
+			return ctrl.Result{}, err
 		}
-
-		return ctrl.Result{}, err
+		// Fall back to the appstudio.redhat.com Snapshot.
+		if appstudioErr := r.Get(ctx, req.NamespacedName, snapshot); appstudioErr != nil {
+			if errors.IsNotFound(appstudioErr) {
+				return ctrl.Result{}, nil
+			}
+			logger.Error(appstudioErr, "Failed to get snapshot for", "req", req.NamespacedName)
+			return ctrl.Result{}, appstudioErr
+		}
+	} else {
+		converted := conversion.ConvertSnapshotNewToOld(*konfluxSnapshot)
+		snapshot = &converted
 	}
 
 	if toolkitutils.IsObjectRestoredFromBackup(snapshot) {
@@ -127,6 +145,10 @@ func SetupController(manager ctrl.Manager, log *logr.Logger) error {
 func setupControllerWithManager(manager ctrl.Manager, controller *Reconciler) error {
 	return ctrl.NewControllerManagedBy(manager).
 		For(&applicationapiv1alpha1.Snapshot{}).
+		// Also watch konflux-ci.dev Snapshots. The global event filter below applies to all
+		// sources, so the same predicates are reused for both apiGroups.
+		// TODO: remove when we remove support for the old apiGroup
+		Watches(&konfluxapiv1alpha1.Snapshot{}, &handler.EnqueueRequestForObject{}).
 		Named("statusreport").
 		WithEventFilter(
 			predicate.And(

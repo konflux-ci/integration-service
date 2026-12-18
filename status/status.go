@@ -710,11 +710,9 @@ func GetComponentSnapshotsFromGroupSnapshot(ctx context.Context, c client.Client
 	}
 
 	for _, componentSnapshotInfo := range componentSnapshotInfos {
-		componentSnapshot := &applicationapiv1alpha1.Snapshot{}
-		err = c.Get(ctx, types.NamespacedName{
-			Namespace: groupSnapshot.Namespace,
-			Name:      componentSnapshotInfo.Snapshot,
-		}, componentSnapshot)
+		// Use the apiGroup fallback so konflux-ci.dev component snapshots are found and keep their
+		// origin tag for any subsequent write.
+		componentSnapshot, err := gitops.GetSnapshotWithFallback(ctx, c, componentSnapshotInfo.Snapshot, groupSnapshot.Namespace)
 		if err != nil {
 			log.Error(err, fmt.Sprintf("failed to find component snapshot %s included in group snapshot %s/%s", componentSnapshotInfo.Snapshot, groupSnapshot.Namespace, groupSnapshot.Name))
 			continue
