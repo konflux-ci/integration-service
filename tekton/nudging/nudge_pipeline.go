@@ -640,14 +640,8 @@ func CreateBatchedNudgePipelineRun(
 							Steps: []tektonv1.Step{{
 								Name:    "renovate",
 								Image:   renovateImageUrl,
-								Command: []string{"bash", "-c", renovateCmd},
+								Command: []string{"bash", "-c", nudgeShellCommand([]string{renovateCmd})},
 								Env:     renovateDebugEnv(),
-								EnvFrom: []corev1.EnvFromSource{{
-									Prefix: "TOKEN_",
-									SecretRef: &corev1.SecretEnvSource{
-										LocalObjectReference: corev1.LocalObjectReference{Name: name},
-									},
-								}},
 								VolumeMounts: []corev1.VolumeMount{{
 									Name:      name,
 									MountPath: "/configs",
@@ -703,23 +697,17 @@ func CreateBatchedNudgePipelineRun(
 			pipelineRun.Spec.PipelineSpec.Tasks[0].TaskSpec.Steps[0].VolumeMounts, caVolumeMount)
 	}
 
-	persisted, created, err := ensurePendingPipelineRun(ctx, c, pipelineRun)
+	addNudgeSecretVolume(pipelineRun, name)
+
+	// IS never touches spec.status: tekton-kueue suspends the PipelineRun on creation and starts it
+	// when its Workload is admitted. The pod waits for the support objects it mounts if admission
+	// comes before they exist.
+	persisted, created, err := ensureNudgePipelineRun(ctx, c, pipelineRun)
 	if err != nil {
 		return "", fmt.Errorf("creating or loading batched nudge PipelineRun %s: %w", name, err)
 	}
-	if err := createOwnedObjectIfMissing(ctx, c, persisted, secret); err != nil {
-		return "", fmt.Errorf("creating Secret %s: %w", name, err)
-	}
-	if err := createOwnedObjectIfMissing(ctx, c, persisted, configMap); err != nil {
-		return "", fmt.Errorf("creating ConfigMap %s: %w", name, err)
-	}
-	if caConfigMap != nil {
-		if err := createOwnedObjectIfMissing(ctx, c, persisted, caConfigMap); err != nil {
-			return "", fmt.Errorf("creating CA ConfigMap %s: %w", caConfigMapName, err)
-		}
-	}
-	if err := startPendingPipelineRun(ctx, c, persisted); err != nil {
-		return "", fmt.Errorf("starting batched nudge PipelineRun %s: %w", name, err)
+	if err := createNudgeSupportObjects(ctx, c, persisted, secret, configMap, caConfigMap); err != nil {
+		return "", err
 	}
 
 	log.Info("batched nudge PipelineRun created", "name", persisted.Name, "sources", len(entries), "batchId", batchID, "adopted", !created)
@@ -748,9 +736,10 @@ func batchPipelineRunName(batchID string, retryAttempt int32) string {
 }
 
 // CreateNudgePipelineRun creates the Renovate PipelineRun plus its supporting Secret and
-// ConfigMap in the build PLR namespace. The PipelineRun is created first, pending, so the support
-// objects can carry an owner reference to it and are garbage-collected with it; once they exist
-// the PipelineRun is started (STONEINTG-1907).
+// ConfigMap in the build PLR namespace. The PipelineRun is created first so the support objects can
+// carry an owner reference to it and are garbage-collected with it (STONEINTG-1907). IS does not
+// set or clear spec.status: that field belongs to tekton-kueue, which queues and starts the
+// PipelineRun. The pod waits for the objects it mounts if it starts before they exist.
 func CreateNudgePipelineRun(ctx context.Context, c client.Client, nudgingPLR *tektonv1.PipelineRun, targets []NudgeTarget, buildResult *NudgeBuildResult, simpleBranchName bool) error {
 	log := logger.FromContext(ctx)
 
@@ -881,17 +870,10 @@ func CreateNudgePipelineRun(ctx context.Context, c client.Client, nudgingPLR *te
 								Name:  "renovate",
 								Image: renovateImageUrl,
 								Env:   renovateDebugEnv(),
-								EnvFrom: []corev1.EnvFromSource{
-									{
-										Prefix: "TOKEN_",
-										SecretRef: &corev1.SecretEnvSource{
-											LocalObjectReference: corev1.LocalObjectReference{
-												Name: name,
-											},
-										},
-									},
-								},
-								Command: []string{"bash", "-c", strings.Join(renovateCmds, "; ")},
+								// The Secret is mounted as a volume (addNudgeSecretVolume) rather than injected with
+								// envFrom: a missing envFrom Secret fails the TaskRun permanently, while a missing
+								// volume source only makes the pod wait for it, like the ConfigMap volumes.
+								Command: []string{"bash", "-c", nudgeShellCommand(renovateCmds)},
 								VolumeMounts: []corev1.VolumeMount{
 									{
 										Name:      name,
@@ -953,23 +935,17 @@ func CreateNudgePipelineRun(ctx context.Context, c client.Client, nudgingPLR *te
 			pipelineRun.Spec.PipelineSpec.Tasks[0].TaskSpec.Steps[0].VolumeMounts, caVolumeMount)
 	}
 
-	persisted, created, err := ensurePendingPipelineRun(ctx, c, pipelineRun)
+	addNudgeSecretVolume(pipelineRun, name)
+
+	// IS never touches spec.status: tekton-kueue suspends the PipelineRun on creation and starts it
+	// when its Workload is admitted. The pod waits for the support objects it mounts if admission
+	// comes before they exist.
+	persisted, created, err := ensureNudgePipelineRun(ctx, c, pipelineRun)
 	if err != nil {
 		return fmt.Errorf("creating or loading nudge PipelineRun %s: %w", name, err)
 	}
-	if err := createOwnedObjectIfMissing(ctx, c, persisted, secret); err != nil {
-		return fmt.Errorf("creating Secret %s: %w", name, err)
-	}
-	if err := createOwnedObjectIfMissing(ctx, c, persisted, configMap); err != nil {
-		return fmt.Errorf("creating ConfigMap %s: %w", name, err)
-	}
-	if caConfigMap != nil {
-		if err := createOwnedObjectIfMissing(ctx, c, persisted, caConfigMap); err != nil {
-			return fmt.Errorf("creating CA ConfigMap %s: %w", caConfigMapName, err)
-		}
-	}
-	if err := startPendingPipelineRun(ctx, c, persisted); err != nil {
-		return fmt.Errorf("starting nudge PipelineRun %s: %w", name, err)
+	if err := createNudgeSupportObjects(ctx, c, persisted, secret, configMap, caConfigMap); err != nil {
+		return err
 	}
 
 	log.Info("nudge PipelineRun created", "name", persisted.Name, "targets", len(targets), "adopted", !created)
@@ -998,6 +974,37 @@ func NudgePipelineRunNameForBatchedTargetUID(pipelineRunUID types.UID, targetCom
 func deterministicSuffix(input string) string {
 	h := sha256.Sum256([]byte(input))
 	return hex.EncodeToString(h[:])[:12]
+}
+
+// addNudgeSecretVolume mounts the nudge Secret into the Renovate step as read-only files.
+//
+// The Secret is a volume and not an envFrom source on purpose. tekton-kueue owns spec.status and
+// starts the PipelineRun when its Workload is admitted, which can happen before IS has created the
+// Secret. A missing envFrom Secret makes Tekton fail the TaskRun permanently, while a missing volume
+// source only makes the pod wait until the Secret exists, like the ConfigMap volumes do.
+func addNudgeSecretVolume(plr *tektonv1.PipelineRun, secretName string) {
+	task := plr.Spec.PipelineSpec.Tasks[0].TaskSpec
+	task.Volumes = append(task.Volumes, corev1.Volume{
+		Name: tektonconsts.NudgeSecretVolumeName,
+		VolumeSource: corev1.VolumeSource{
+			Secret: &corev1.SecretVolumeSource{SecretName: secretName},
+		},
+	})
+	task.Steps[0].VolumeMounts = append(task.Steps[0].VolumeMounts, corev1.VolumeMount{
+		Name:      tektonconsts.NudgeSecretVolumeName,
+		MountPath: tektonconsts.NudgeSecretMountPath,
+		ReadOnly:  true,
+	})
+}
+
+// nudgeShellCommand joins the Renovate commands and prefixes them with the export of every file in
+// the mounted nudge Secret as a TOKEN_<key> environment variable, which is the name envFrom with the
+// TOKEN_ prefix used to give each key. The glob skips the hidden entries the kubelet adds to a
+// Secret volume.
+func nudgeShellCommand(renovateCmds []string) string {
+	exportTokens := fmt.Sprintf(`for f in %s/*; do export "TOKEN_$(basename "$f")=$(cat "$f")"; done`,
+		tektonconsts.NudgeSecretMountPath)
+	return exportTokens + "; " + strings.Join(renovateCmds, "; ")
 }
 
 // ReadCustomRenovateConfigMap reads custom Renovate options from a ConfigMap

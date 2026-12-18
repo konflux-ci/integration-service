@@ -4958,7 +4958,7 @@ var _ = Describe("Pipeline Adapter", Ordered, func() {
 					g.Expect(nudgePLRList.Items).To(HaveLen(1))
 
 					nudgePLR := &nudgePLRList.Items[0]
-					g.Expect(nudgePLR.Spec.Status).To(BeEmpty(), "the pending PipelineRun must be started")
+					g.Expect(nudgePLR.Spec.Status).To(BeEmpty(), "IS must not set spec.status, which tekton-kueue owns")
 					nudgeSecret := &corev1.Secret{}
 					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(nudgePLR), nudgeSecret)).To(Succeed())
 					expectNudgeOwnerRef(nudgeSecret, nudgePLR)
@@ -4972,7 +4972,7 @@ var _ = Describe("Pipeline Adapter", Ordered, func() {
 				}, time.Second*5).Should(Succeed())
 			})
 
-			It("adopts and starts a pending Renovate PLR left by an earlier attempt", func() {
+			It("adopts a pending Renovate PLR left by an earlier attempt and leaves it pending", func() {
 				pushPLR := makePushPLR()
 
 				originalImage := hasComp.Spec.ContainerImage
@@ -4983,9 +4983,10 @@ var _ = Describe("Pipeline Adapter", Ordered, func() {
 					_ = k8sClient.Update(ctx, hasComp)
 				})
 
-				// An earlier attempt created the PipelineRun and stopped before starting it. The
-				// retry must adopt that object, give the support objects an owner reference to it
-				// and clear spec.status, rather than creating a second PipelineRun.
+				// An earlier attempt created the PipelineRun and stopped before creating its support
+				// objects, or tekton-kueue still holds it pending. The retry must adopt that object
+				// and give the support objects an owner reference to it, rather than creating a
+				// second PipelineRun. It must not clear spec.status: tekton-kueue owns that field.
 				pendingName := nudging.NudgePipelineRunNameForBuild(pushPLR)
 				pending := &tektonv1.PipelineRun{
 					ObjectMeta: metav1.ObjectMeta{
@@ -5029,7 +5030,7 @@ var _ = Describe("Pipeline Adapter", Ordered, func() {
 					nudgePLR := &nudgePLRList.Items[0]
 					g.Expect(nudgePLR.Name).To(Equal(pendingName))
 					g.Expect(nudgePLR.UID).To(Equal(pendingUID))
-					g.Expect(nudgePLR.Spec.Status).To(BeEmpty(), "the adopted PipelineRun must be started")
+					g.Expect(nudgePLR.IsPending()).To(BeTrue(), "IS must leave spec.status to tekton-kueue")
 
 					nudgeSecret := &corev1.Secret{}
 					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(nudgePLR), nudgeSecret)).To(Succeed())

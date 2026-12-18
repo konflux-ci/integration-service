@@ -295,7 +295,7 @@ var _ = Describe("Nudge batch firing integration", func() {
 		Expect(updated.Status.ActiveBatches[0].Message).To(ContainSubstring("reconciled existing nudge PipelineRun with 1 eligible build"))
 	})
 
-	It("repairs a pending planned nudge PipelineRun instead of treating the batch as fired", func() {
+	It("repairs a pending planned nudge PipelineRun's support objects instead of treating the batch as fired", func() {
 		buildPLR := buildPLRWithResults("batch-build-plr-pending")
 		nudgeConfig := dueBatchNudgeConfig(buildPLR.Name)
 		plannedName := BatchedNudgePipelineRunName(batchID, 0)
@@ -311,7 +311,7 @@ var _ = Describe("Nudge batch firing integration", func() {
 
 		repaired := &tektonv1.PipelineRun{}
 		Expect(c.Get(ctx, types.NamespacedName{Name: plannedName, Namespace: namespace}, repaired)).To(Succeed())
-		Expect(repaired.Spec.Status).To(BeEmpty(), "the adopted PipelineRun must be started")
+		Expect(repaired.IsPending()).To(BeTrue(), "IS must leave spec.status alone: tekton-kueue starts the PipelineRun on admission")
 
 		secret := &corev1.Secret{}
 		Expect(c.Get(ctx, types.NamespacedName{Name: plannedName, Namespace: namespace}, secret)).To(Succeed())
