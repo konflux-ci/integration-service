@@ -62,6 +62,15 @@ const (
 	// nudgeCredentialsUnavailableEventReason is the reason of the Warning event recorded on a
 	// target component whose nudge was not delivered because GitHub App credentials were unavailable.
 	nudgeCredentialsUnavailableEventReason = "NudgeCredentialsUnavailable"
+
+	// nudgeCreateFailedEventReason is the reason of the Warning event recorded on a build
+	// PipelineRun each time its nudge PipelineRun is cancelled because its Secret or ConfigMaps
+	// could not be created.
+	nudgeCreateFailedEventReason = "NudgeCreateFailed"
+
+	// nudgeCreateRetryDelay is the base delay before the nudge is set up again after a failed
+	// attempt; the n-th retry waits n times as long, which gives a quota problem time to clear.
+	nudgeCreateRetryDelay = time.Minute
 )
 
 // getNudgeTargetsGithubAppFn resolves GitHub App nudge targets. Replaced in tests.
@@ -411,6 +420,9 @@ func (a *Adapter) EnsureNudgePipelineRunsExist() (controller.OperationResult, er
 	err = nudging.CreateNudgePipelineRun(a.context, a.client, a.pipelineRun, targets, buildResult, simpleBranchName)
 	if err != nil {
 		a.logger.Error(err, "Failed to create nudge PipelineRun")
+		if errors.Is(err, nudging.ErrNudgeAttemptCancelled) {
+			return a.handleNudgeCreateFailure(err)
+		}
 		// Keep the nudge finalizer so the PLR stays alive for the retry.
 		return controller.RequeueWithError(err)
 	}
@@ -484,6 +496,42 @@ func (a *Adapter) emitNudgeCredentialsUnavailableEvents(components []application
 			a.logger.Error(err, "Failed to create nudge credentials Warning event", "component.Name", comp.Name)
 		}
 	}
+}
+
+// handleNudgeCreateFailure runs after a nudge PipelineRun was cancelled because its Secret or
+// ConfigMaps could not be created. It counts the failed attempt on the build PipelineRun, which
+// also moves the next attempt to a new nudge PipelineRun name, and warns on the build PipelineRun.
+// The nudge is retried, with a growing delay, until tektonconsts.NudgeMaxCreateAttempts attempts have failed; it
+// is then given up (the nudge finalizer is released) so the build PipelineRun is not held forever.
+func (a *Adapter) handleNudgeCreateFailure(createErr error) (controller.OperationResult, error) {
+	failures := 1
+	if v, ok := gitops.AnnotationValue(a.pipelineRun, tektonconsts.NudgeCreateFailuresAnnotation); ok {
+		if n, convErr := strconv.Atoi(v); convErr == nil && n > 0 {
+			failures = n + 1
+		}
+	}
+	if err := tekton.AnnotateBuildPipelineRun(a.context, a.pipelineRun, tektonconsts.NudgeCreateFailuresAnnotation,
+		strconv.Itoa(failures), a.client); err != nil {
+		return controller.RequeueWithError(err)
+	}
+
+	giveUp := failures >= tektonconsts.NudgeMaxCreateAttempts
+	message := fmt.Sprintf("Nudge PipelineRun for build PipelineRun %s was cancelled: %v (attempt %d of %d)",
+		a.pipelineRun.Name, createErr, failures, tektonconsts.NudgeMaxCreateAttempts)
+	if giveUp {
+		message += "; giving up on this nudge"
+	}
+	if err := h.CreateWarningEvent(a.context, a.client, a.pipelineRun, nudgeCreateFailedEventReason, message); err != nil {
+		a.logger.Error(err, "Failed to create nudge create-failed Warning event")
+	}
+
+	if !giveUp {
+		return controller.RequeueAfter(time.Duration(failures)*nudgeCreateRetryDelay, nil)
+	}
+	if err := a.finalizeNudgeProcessedBuildPipelineRun(tektonconsts.NudgeSkipCreateFailed); err != nil && !clienterrors.IsNotFound(err) {
+		return controller.RequeueWithError(err)
+	}
+	return controller.ContinueProcessing()
 }
 
 func (a *Adapter) finalizeNudgeProcessedBuildPipelineRun(processedValue string) error {

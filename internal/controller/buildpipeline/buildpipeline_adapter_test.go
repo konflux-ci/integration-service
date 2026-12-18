@@ -5038,6 +5038,154 @@ var _ = Describe("Pipeline Adapter", Ordered, func() {
 				}, time.Second*5).Should(Succeed())
 			})
 
+			Describe("handleNudgeCreateFailure", func() {
+				failureAdapter := func(plr *tektonv1.PipelineRun) *Adapter {
+					a := NewAdapter(ctx, plr, hasComp.Name, &[]v1beta2.ComponentGroup{*hasCompGroup}, logger, loader.NewMockLoader(), k8sClient)
+					a.context = toolkit.GetMockedContext(ctx, []toolkit.MockData{
+						{ContextKey: loader.GetPipelineRunContextKey, Resource: plr},
+					})
+					return a
+				}
+
+				// freshBuildPLR returns the build PipelineRun as stored, with the nudge finalizer on it.
+				freshBuildPLR := func() *tektonv1.PipelineRun {
+					plr := &tektonv1.PipelineRun{}
+					Eventually(func() error {
+						return k8sClient.Get(ctx, client.ObjectKeyFromObject(buildPipelineRun), plr)
+					}, time.Second*5).Should(Succeed())
+					Expect(helpers.AddFinalizerToPipelineRun(ctx, k8sClient, logger, plr, helpers.NudgePipelineRunFinalizer)).To(Succeed())
+					// A finalizer left behind would keep the PipelineRun Terminating into the next spec.
+					// The client reads through the informer cache, so retry until the stored object
+					// no longer carries the finalizer.
+					DeferCleanup(func() {
+						Eventually(func(g Gomega) {
+							latest := &tektonv1.PipelineRun{}
+							if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(plr), latest); k8serrors.IsNotFound(err) {
+								return
+							} else {
+								g.Expect(err).NotTo(HaveOccurred())
+							}
+							g.Expect(helpers.RemoveFinalizerFromPipelineRun(ctx, k8sClient, logger, latest, helpers.NudgePipelineRunFinalizer)).To(Succeed())
+							g.Expect(controllerutil.ContainsFinalizer(latest, helpers.NudgePipelineRunFinalizer)).To(BeFalse())
+						}, time.Second*10).Should(Succeed())
+					})
+					return plr
+				}
+
+				It("counts the failed attempt, warns and requeues with a growing delay", func() {
+					plr := freshBuildPLR()
+					a := failureAdapter(plr)
+
+					result, err := a.handleNudgeCreateFailure(errors.New("exceeded quota"))
+					Expect(err).NotTo(HaveOccurred())
+					Expect(result.RequeueRequest).To(BeTrue())
+					Expect(result.RequeueDelay).To(Equal(nudgeCreateRetryDelay))
+					Expect(plr.Annotations[tektonconsts.NudgeCreateFailuresAnnotation]).To(Equal("1"))
+					Expect(plr.Annotations).NotTo(HaveKey(tektonconsts.NudgeProcessedAnnotation))
+					Expect(controllerutil.ContainsFinalizer(plr, helpers.NudgePipelineRunFinalizer)).To(BeTrue())
+
+					result, err = a.handleNudgeCreateFailure(errors.New("exceeded quota"))
+					Expect(err).NotTo(HaveOccurred())
+					Expect(plr.Annotations[tektonconsts.NudgeCreateFailuresAnnotation]).To(Equal("2"))
+					Expect(result.RequeueDelay).To(Equal(2 * nudgeCreateRetryDelay))
+				})
+
+				It("returns an error when the failed attempt cannot be recorded on the build PipelineRun", func() {
+					missing := buildPipelineRun.DeepCopy()
+					missing.Name = "build-plr-not-in-cluster"
+					missing.ResourceVersion = ""
+					a := failureAdapter(missing)
+
+					_, err := a.handleNudgeCreateFailure(errors.New("exceeded quota"))
+					Expect(err).To(HaveOccurred())
+				})
+
+				It("returns an error when giving up cannot release the finalizer", func() {
+					plr := freshBuildPLR()
+					Expect(tekton.AnnotateBuildPipelineRun(ctx, plr, tektonconsts.NudgeCreateFailuresAnnotation,
+						strconv.Itoa(tektonconsts.NudgeMaxCreateAttempts-1), k8sClient)).To(Succeed())
+					a := NewAdapter(ctx, plr, hasComp.Name, &[]v1beta2.ComponentGroup{*hasCompGroup}, logger, loader.NewMockLoader(), k8sClient)
+					a.context = toolkit.GetMockedContext(ctx, []toolkit.MockData{
+						{ContextKey: loader.GetPipelineRunContextKey, Err: errors.New("injected read failure")},
+					})
+
+					_, err := a.handleNudgeCreateFailure(errors.New("exceeded quota"))
+					Expect(err).To(MatchError(ContainSubstring("injected read failure")))
+				})
+
+				It("gives up after the last attempt: marks the build PipelineRun processed and releases the finalizer", func() {
+					plr := freshBuildPLR()
+					Expect(tekton.AnnotateBuildPipelineRun(ctx, plr, tektonconsts.NudgeCreateFailuresAnnotation,
+						strconv.Itoa(tektonconsts.NudgeMaxCreateAttempts-1), k8sClient)).To(Succeed())
+					a := failureAdapter(plr)
+
+					result, err := a.handleNudgeCreateFailure(errors.New("exceeded quota"))
+					Expect(err).NotTo(HaveOccurred())
+					Expect(result.RequeueRequest).To(BeFalse())
+					Expect(result.CancelRequest).To(BeFalse())
+					Expect(plr.Annotations[tektonconsts.NudgeCreateFailuresAnnotation]).To(Equal(strconv.Itoa(tektonconsts.NudgeMaxCreateAttempts)))
+					Expect(plr.Annotations[tektonconsts.NudgeProcessedAnnotation]).To(Equal(tektonconsts.NudgeSkipCreateFailed))
+					Expect(controllerutil.ContainsFinalizer(plr, helpers.NudgePipelineRunFinalizer)).To(BeFalse())
+				})
+			})
+
+			It("counts a failed attempt and retries later when the nudge PLR was cancelled", func() {
+				pushPLR := makePushPLR()
+
+				originalImage := hasComp.Spec.ContainerImage
+				hasComp.Spec.ContainerImage = SampleImageWithoutDigest + ":latest"
+				Expect(k8sClient.Update(ctx, hasComp)).To(Succeed())
+				DeferCleanup(func() {
+					hasComp.Spec.ContainerImage = originalImage
+					_ = k8sClient.Update(ctx, hasComp)
+				})
+
+				// The nudge PipelineRun of an earlier attempt was cancelled. It must not be adopted as
+				// a success: the attempt is counted and the retry is scheduled.
+				cancelledName := nudging.NudgePipelineRunNameForBuild(pushPLR)
+				cancelled := &tektonv1.PipelineRun{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      cancelledName,
+						Namespace: "default",
+						Labels:    map[string]string{tektonconsts.NudgeTypeLabel: tektonconsts.NudgePipelineRunTypeValue},
+					},
+					Spec: tektonv1.PipelineRunSpec{Status: tektonv1.PipelineRunSpecStatusCancelled},
+				}
+				Expect(k8sClient.Create(ctx, cancelled)).To(Succeed())
+				Eventually(func() error {
+					return k8sClient.Get(ctx, types.NamespacedName{Name: cancelledName, Namespace: "default"}, &tektonv1.PipelineRun{})
+				}, time.Second*5).Should(Succeed())
+				DeferCleanup(func() {
+					_ = k8sClient.Delete(ctx, cancelled)
+					Eventually(func(g Gomega) {
+						latest := &tektonv1.PipelineRun{}
+						if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(buildPipelineRun), latest); err == nil {
+							g.Expect(helpers.RemoveFinalizerFromPipelineRun(ctx, k8sClient, logger, latest, helpers.NudgePipelineRunFinalizer)).To(Succeed())
+							g.Expect(controllerutil.ContainsFinalizer(latest, helpers.NudgePipelineRunFinalizer)).To(BeFalse())
+						}
+					}, time.Second*10).Should(Succeed())
+				})
+
+				nudgeConfig := nudgeConfigForTarget(nil)
+				waitForCachedNudgeInputs()
+
+				adapter = NewAdapter(ctx, pushPLR, hasComp.Name, &[]v1beta2.ComponentGroup{*hasCompGroup}, logger, loader.NewMockLoader(), k8sClient)
+				adapter.context = toolkit.GetMockedContext(ctx, []toolkit.MockData{
+					{ContextKey: loader.NudgeConfigContextKey, Resource: nudgeConfig},
+				})
+
+				result, err := adapter.EnsureNudgePipelineRunsExist()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result.RequeueRequest).To(BeTrue())
+				Expect(result.RequeueDelay).To(Equal(nudgeCreateRetryDelay))
+				Eventually(func(g Gomega) {
+					stored := &tektonv1.PipelineRun{}
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(buildPipelineRun), stored)).To(Succeed())
+					g.Expect(stored.Annotations[tektonconsts.NudgeCreateFailuresAnnotation]).To(Equal("1"))
+					g.Expect(stored.Annotations).NotTo(HaveKey(tektonconsts.NudgeProcessedAnnotation))
+				}, time.Second*5).Should(Succeed())
+			})
+
 			It("adds ReleasePlanAdmission distribution repositories to the Renovate config", func() {
 				pushPLR := makePushPLR()
 

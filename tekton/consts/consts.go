@@ -240,6 +240,18 @@ const (
 	NudgeSkipNoCredentials = "no-credentials"
 	// NudgeSkipCredentialsUnavailable indicates credentials were found but unavailable.
 	NudgeSkipCredentialsUnavailable = "credentials-unavailable"
+	// NudgeSkipCreateFailed indicates the nudge PipelineRun could not be set up (its Secret or
+	// ConfigMaps were not created) in NudgeMaxCreateAttempts attempts.
+	NudgeSkipCreateFailed = "create-failed"
+
+	// NudgeCreateFailuresAnnotation on a build PLR counts the attempts whose nudge PipelineRun was
+	// cancelled because its support objects could not be created. The next attempt uses another
+	// nudge PipelineRun name, derived from this count.
+	NudgeCreateFailuresAnnotation = "test.appstudio.openshift.io/nudge-create-failures"
+
+	// NudgeMaxCreateAttempts is how many times the nudge PipelineRun is set up for one build PLR
+	// before the nudge is given up.
+	NudgeMaxCreateAttempts = 3
 
 	// NudgeSimpleBranchAnnotation on a Component controls simplified branch naming for nudge PRs
 	NudgeSimpleBranchAnnotation = "build.appstudio.openshift.io/build-nudge-simple-branch"
