@@ -706,7 +706,7 @@ func CreateBatchedNudgePipelineRun(
 	if err != nil {
 		return "", fmt.Errorf("creating or loading batched nudge PipelineRun %s: %w", name, err)
 	}
-	if err := createNudgeSupportObjects(ctx, c, persisted, secret, configMap, caConfigMap); err != nil {
+	if err := createNudgeSupportObjectsOrCancel(ctx, c, persisted, secret, configMap, caConfigMap); err != nil {
 		return "", err
 	}
 
@@ -747,7 +747,9 @@ func CreateNudgePipelineRun(ctx context.Context, c client.Client, nudgingPLR *te
 		return nil
 	}
 
-	nameSuffix := deterministicSuffix(string(nudgingPLR.UID))
+	// After a failed attempt the name changes: the cancelled PipelineRun keeps its name until it
+	// is deleted, and its support objects are owned by it.
+	nameSuffix := nudgeAttemptSuffix(string(nudgingPLR.UID), nudgeCreateFailures(nudgingPLR))
 	name := fmt.Sprintf("renovate-pipeline-%s", nameSuffix)
 	namespace := nudgingPLR.Namespace
 	caConfigMapName := fmt.Sprintf("renovate-ca-%s", nameSuffix)
@@ -944,7 +946,7 @@ func CreateNudgePipelineRun(ctx context.Context, c client.Client, nudgingPLR *te
 	if err != nil {
 		return fmt.Errorf("creating or loading nudge PipelineRun %s: %w", name, err)
 	}
-	if err := createNudgeSupportObjects(ctx, c, persisted, secret, configMap, caConfigMap); err != nil {
+	if err := createNudgeSupportObjectsOrCancel(ctx, c, persisted, secret, configMap, caConfigMap); err != nil {
 		return err
 	}
 
@@ -952,9 +954,10 @@ func CreateNudgePipelineRun(ctx context.Context, c client.Client, nudgingPLR *te
 	return nil
 }
 
-// NudgePipelineRunNameForBuild returns the default immediate-nudge Renovate PipelineRun name.
+// NudgePipelineRunNameForBuild returns the name of the immediate-nudge Renovate PipelineRun for the
+// build PipelineRun's current attempt (see NudgeCreateFailuresAnnotation).
 func NudgePipelineRunNameForBuild(buildPLR *tektonv1.PipelineRun) string {
-	return fmt.Sprintf("renovate-pipeline-%s", deterministicSuffix(string(buildPLR.UID)))
+	return fmt.Sprintf("renovate-pipeline-%s", nudgeAttemptSuffix(string(buildPLR.UID), nudgeCreateFailures(buildPLR)))
 }
 
 // NudgePipelineRunNameForBatchedTarget returns a deterministic Renovate PipelineRun name for a batched

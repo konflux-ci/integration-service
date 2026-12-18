@@ -21,13 +21,17 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
+	"time"
 
+	tektonconsts "github.com/konflux-ci/integration-service/tekton/consts"
 	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logger "sigs.k8s.io/controller-runtime/pkg/log"
@@ -41,6 +45,89 @@ const nudgeOwnerKind = "PipelineRun"
 // PipelineRun was deleted and the garbage collector has not removed the object yet. The caller
 // requeues; the next pass creates a fresh object (STONEINTG-1907).
 var errStaleNudgeOwner = errors.New("nudge support object is owned by a previous PipelineRun of the same name")
+
+// ErrNudgeAttemptCancelled reports that a nudge PipelineRun was cancelled, or found cancelled,
+// because its Secret or ConfigMaps could not be created. The attempt is over: a retry needs a new
+// PipelineRun (see NudgePipelineRunNameForBuild), not the cancelled one.
+var ErrNudgeAttemptCancelled = errors.New("nudge PipelineRun attempt cancelled")
+
+// ErrNudgeCancelFailed reports that creating the support objects of a nudge PipelineRun failed and
+// the PipelineRun then could not be cancelled either. The attempt is not over: the PipelineRun is
+// still there, so the retry keeps its name, adopts it, and cancels it again if the objects still
+// cannot be created. Counting the attempt and moving to a new name instead would leave this
+// PipelineRun waiting on its mounts, holding a queue slot and quota, next to its replacement.
+var ErrNudgeCancelFailed = errors.New("nudge PipelineRun could not be cancelled")
+
+// cancelBackoff paces the retries of a failed cancel.
+var cancelBackoff = wait.Backoff{Duration: 50 * time.Millisecond, Factor: 2, Steps: 4}
+
+// nudgeAttemptSuffix returns the name suffix of the nudge PipelineRun of the given attempt, derived
+// from the build PipelineRun UID. The first attempt keeps the plain suffix, so a nudge created by a
+// release that predates retries is still found; after n failed attempts the suffix changes, since a
+// cancelled PipelineRun keeps its name until it is deleted.
+func nudgeAttemptSuffix(uid string, failures int) string {
+	if failures <= 0 {
+		return deterministicSuffix(uid)
+	}
+	return deterministicSuffix(fmt.Sprintf("%s:attempt-%d", uid, failures))
+}
+
+// nudgeCreateFailures reads the failed-attempt count NudgeCreateFailuresAnnotation holds on the
+// build PipelineRun. A missing or malformed value counts as zero.
+func nudgeCreateFailures(buildPLR *tektonv1.PipelineRun) int {
+	n, err := strconv.Atoi(buildPLR.GetAnnotations()[tektonconsts.NudgeCreateFailuresAnnotation])
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+// cancelNudgePipelineRun cancels a nudge PipelineRun whose support objects could not be created, so
+// it does not run (and does not hold the objects it did get) for nothing. A PipelineRun that is
+// gone, done or already cancelled counts as cancelled. Any other error, conflicts included, is
+// retried with a short backoff; the last one is returned.
+func cancelNudgePipelineRun(ctx context.Context, c client.Client, plr *tektonv1.PipelineRun) error {
+	log := logger.FromContext(ctx)
+	err := retry.OnError(cancelBackoff, func(err error) bool { return !apierrors.IsNotFound(err) }, func() error {
+		current := &tektonv1.PipelineRun{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(plr), current); err != nil {
+			return err
+		}
+		if current.IsDone() || current.IsCancelled() || current.DeletionTimestamp != nil {
+			return nil
+		}
+		patch := client.MergeFrom(current.DeepCopy())
+		current.Spec.Status = tektonv1.PipelineRunSpecStatusCancelled
+		return c.Patch(ctx, current, patch)
+	})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	log.Info("cancelled nudge PipelineRun after its support objects could not be created", "name", plr.Name)
+	return nil
+}
+
+// createNudgeSupportObjectsOrCancel creates the support objects and, when that fails, cancels the
+// PipelineRun: a nudge that cannot get its objects must not keep running or holding quota.
+//   - Cancelled: the error wraps ErrNudgeAttemptCancelled and the caller counts the attempt.
+//   - Cancel failed: the error wraps ErrNudgeCancelFailed and the attempt is not counted, so the retry
+//     adopts the same PipelineRun and tries again (adopted PipelineRuns are cancelled too: one that
+//     still cannot get its objects is the leftover of an earlier attempt).
+//   - errStaleNudgeOwner is only a wait for the garbage collector to remove the objects of a
+//     deleted PipelineRun of the same name, not a failure of this attempt: the PipelineRun is left
+//     alone and the plain error returned for a retry.
+func createNudgeSupportObjectsOrCancel(ctx context.Context, c client.Client, owner *tektonv1.PipelineRun,
+	secret *corev1.Secret, configMap, caConfigMap *corev1.ConfigMap) error {
+	err := createNudgeSupportObjects(ctx, c, owner, secret, configMap, caConfigMap)
+	if err == nil || errors.Is(err, errStaleNudgeOwner) {
+		return err
+	}
+	if cancelErr := cancelNudgePipelineRun(ctx, c, owner); cancelErr != nil {
+		logger.FromContext(ctx).Error(cancelErr, "failed to cancel nudge PipelineRun", "name", owner.Name)
+		return fmt.Errorf("%w: %w (creating its support objects failed first: %v)", ErrNudgeCancelFailed, cancelErr, err)
+	}
+	return fmt.Errorf("%w: %w", ErrNudgeAttemptCancelled, err)
+}
 
 // ensureNudgePipelineRun creates plr and returns the persisted object, so its UID can be used in the
 // owner references of the nudge support objects.
@@ -74,6 +161,10 @@ func ensureNudgePipelineRun(ctx context.Context, c client.Client, plr *tektonv1.
 	}
 	if existing.DeletionTimestamp != nil {
 		return nil, false, fmt.Errorf("nudge PipelineRun %s is being deleted", key.Name)
+	}
+
+	if existing.IsCancelled() || existing.IsGracefullyCancelled() || existing.IsGracefullyStopped() {
+		return nil, false, fmt.Errorf("nudge PipelineRun %s was cancelled: %w", key.Name, ErrNudgeAttemptCancelled)
 	}
 
 	log.Info("nudge PipelineRun already exists; adopting it", "name", key.Name, "queued", existing.IsPending())

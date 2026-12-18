@@ -488,24 +488,213 @@ var _ = Describe("Nudge support object ownership (STONEINTG-1907)", func() {
 			Expect(owners[0].Kind).To(Equal("Component"), "an object owned by something else is not ours to adopt")
 		})
 
-		It("keeps the PipelineRun when a support object cannot be created, and a retry repairs it", func() {
+		It("cancels the PipelineRun it created when a support object cannot be created", func() {
 			base := ownershipFakeClient(ownershipPipelineServiceAccount())
 			rec := newNudgeCreateRecorder()
-			c := rec.client(base, "uid-nudge")
-
 			rec.failCreateKind = "Secret"
-			Expect(create(c)).To(MatchError(ContainSubstring("creating Secret")))
 
+			err := create(rec.client(base, "uid-nudge"))
+			Expect(err).To(MatchError(ContainSubstring("creating Secret")))
+			Expect(errors.Is(err, nudging.ErrNudgeAttemptCancelled)).To(BeTrue())
+
+			plr := ownershipGetPLR(base, nudging.NudgePipelineRunNameForBuild(buildPLR))
+			Expect(string(plr.Spec.Status)).To(Equal(string(tektonv1.PipelineRunSpecStatusCancelled)))
+		})
+
+		It("cancels a PipelineRun it adopted when a support object still cannot be created", func() {
 			name := nudging.NudgePipelineRunNameForBuild(buildPLR)
-			Expect(ownershipGetPLR(base, name)).NotTo(BeNil())
+			existing := &tektonv1.PipelineRun{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ownershipNamespace, UID: "uid-existing"},
+				Spec:       tektonv1.PipelineRunSpec{Status: tektonv1.PipelineRunSpecStatusPending},
+			}
+			base := ownershipFakeClient(ownershipPipelineServiceAccount(), existing)
+			rec := newNudgeCreateRecorder()
+			rec.failCreateKind = "Secret"
+
+			err := create(rec.client(base, "uid-nudge"))
+			Expect(errors.Is(err, nudging.ErrNudgeAttemptCancelled)).To(BeTrue(), "a leftover that cannot get its objects is cancelled")
+			Expect(string(ownershipGetPLR(base, name).Spec.Status)).To(Equal(string(tektonv1.PipelineRunSpecStatusCancelled)))
+		})
+
+		It("leaves a PipelineRun alone while a support object is still owned by a previous PipelineRun of the same name", func() {
+			name := nudging.NudgePipelineRunNameForBuild(buildPLR)
+			stale := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      name,
+					Namespace: ownershipNamespace,
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: "tekton.dev/v1", Kind: "PipelineRun", Name: name, UID: "uid-previous",
+					}},
+				},
+			}
+			base := ownershipFakeClient(ownershipPipelineServiceAccount(), stale)
+			rec := newNudgeCreateRecorder()
+
+			err := create(rec.client(base, "uid-nudge"))
+			Expect(err).To(MatchError(ContainSubstring("owned by a previous PipelineRun of the same name")))
+			Expect(errors.Is(err, nudging.ErrNudgeAttemptCancelled)).To(BeFalse(), "waiting for the garbage collector is not a failed attempt")
+			Expect(errors.Is(err, nudging.ErrNudgeCancelFailed)).To(BeFalse())
+			Expect(ownershipGetPLR(base, name).Spec.Status).To(BeEmpty(), "the PipelineRun must not be cancelled")
+		})
+
+		It("retries a failed cancel before giving up on it", func() {
+			base := ownershipFakeClient(ownershipPipelineServiceAccount())
+			rec := newNudgeCreateRecorder()
+			rec.failCreateKind = "Secret"
+			failures := 2
+			c := interceptor.NewClient(rec.client(base, "uid-nudge"), interceptor.Funcs{
+				Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					if _, ok := obj.(*tektonv1.PipelineRun); ok && failures > 0 {
+						failures--
+						return errors.New("injected transient patch failure")
+					}
+					return cl.Patch(ctx, obj, patch, opts...)
+				},
+			})
+
+			err := create(c)
+			Expect(errors.Is(err, nudging.ErrNudgeAttemptCancelled)).To(BeTrue())
+			Expect(failures).To(BeZero(), "both injected failures were retried")
+			Expect(string(ownershipGetPLR(base, nudging.NudgePipelineRunNameForBuild(buildPLR)).Spec.Status)).
+				To(Equal(string(tektonv1.PipelineRunSpecStatusCancelled)))
+		})
+
+		It("keeps the same PipelineRun and retries its cancel when the cancel keeps failing", func() {
+			name := nudging.NudgePipelineRunNameForBuild(buildPLR)
+			base := ownershipFakeClient(ownershipPipelineServiceAccount())
+			rec := newNudgeCreateRecorder()
+			rec.failCreateKind = "Secret"
+			breakPatch := true
+			c := interceptor.NewClient(rec.client(base, "uid-nudge"), interceptor.Funcs{
+				Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					if _, ok := obj.(*tektonv1.PipelineRun); ok && breakPatch {
+						return errors.New("injected persistent patch failure")
+					}
+					return cl.Patch(ctx, obj, patch, opts...)
+				},
+			})
+
+			// The attempt is not over: the PipelineRun is still there, uncancelled.
+			err := create(c)
+			Expect(errors.Is(err, nudging.ErrNudgeCancelFailed)).To(BeTrue())
+			Expect(errors.Is(err, nudging.ErrNudgeAttemptCancelled)).To(BeFalse(), "the attempt must not be counted")
+			Expect(ownershipGetPLR(base, name).Spec.Status).To(BeEmpty())
+
+			// The retry keeps the name (the build PipelineRun carries no failure count) and, with the
+			// API back, cancels the same PipelineRun rather than leaving it next to a new one.
+			breakPatch = false
+			err = create(c)
+			Expect(errors.Is(err, nudging.ErrNudgeAttemptCancelled)).To(BeTrue())
+			Expect(string(ownershipGetPLR(base, name).Spec.Status)).To(Equal(string(tektonv1.PipelineRunSpecStatusCancelled)))
+			plrs := &tektonv1.PipelineRunList{}
+			Expect(base.List(testCtx, plrs, client.InNamespace(ownershipNamespace))).To(Succeed())
+			Expect(plrs.Items).To(HaveLen(1), "no second PipelineRun was created")
+		})
+
+		It("finishes the nudge on the same PipelineRun once the objects can be created after a failed cancel", func() {
+			name := nudging.NudgePipelineRunNameForBuild(buildPLR)
+			base := ownershipFakeClient(ownershipPipelineServiceAccount())
+			rec := newNudgeCreateRecorder()
+			rec.failCreateKind = "Secret"
+			c := interceptor.NewClient(rec.client(base, "uid-nudge"), interceptor.Funcs{
+				Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					if _, ok := obj.(*tektonv1.PipelineRun); ok {
+						return errors.New("injected persistent patch failure")
+					}
+					return cl.Patch(ctx, obj, patch, opts...)
+				},
+			})
+			Expect(errors.Is(create(c), nudging.ErrNudgeCancelFailed)).To(BeTrue())
 
 			rec.failCreateKind = ""
 			Expect(create(c)).To(Succeed())
-
 			plr := ownershipGetPLR(base, name)
 			Expect(plr.Spec.Status).To(BeEmpty())
 			expectPlainOwnerRef(ownershipGetSecret(base, name).OwnerReferences, plr)
 			expectPlainOwnerRef(ownershipGetConfigMap(base, name).OwnerReferences, plr)
+		})
+
+		It("reports a failed cancel, not a cancelled attempt, when the PipelineRun cannot be read back", func() {
+			base := ownershipFakeClient(ownershipPipelineServiceAccount())
+			rec := newNudgeCreateRecorder()
+			rec.failCreateKind = "Secret"
+			c := failingGetClient(rec.client(base, "uid-nudge"), isPipelineRun, errors.New("injected PipelineRun read failure"))
+
+			err := create(c)
+			Expect(errors.Is(err, nudging.ErrNudgeCancelFailed)).To(BeTrue())
+			Expect(errors.Is(err, nudging.ErrNudgeAttemptCancelled)).To(BeFalse())
+			Expect(ownershipGetPLR(base, nudging.NudgePipelineRunNameForBuild(buildPLR)).Spec.Status).To(BeEmpty(),
+				"the cancel failed, so the PipelineRun is left as it was")
+		})
+
+		It("does not patch a PipelineRun that something else cancelled in the meantime", func() {
+			base := ownershipFakeClient(ownershipPipelineServiceAccount())
+			name := nudging.NudgePipelineRunNameForBuild(buildPLR)
+			patches := 0
+			c := interceptor.NewClient(base, interceptor.Funcs{
+				Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					switch o := obj.(type) {
+					case *tektonv1.PipelineRun:
+						o.UID = "uid-nudge"
+					case *corev1.Secret:
+						other := ownershipGetPLR(base, name)
+						other.Spec.Status = tektonv1.PipelineRunSpecStatusCancelled
+						Expect(base.Update(ctx, other)).To(Succeed())
+						return errors.New("injected Secret create failure")
+					}
+					return cl.Create(ctx, obj, opts...)
+				},
+				Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					patches++
+					return cl.Patch(ctx, obj, patch, opts...)
+				},
+			})
+
+			Expect(errors.Is(create(c), nudging.ErrNudgeAttemptCancelled)).To(BeTrue())
+			Expect(patches).To(BeZero())
+		})
+
+		It("refuses to adopt a cancelled PipelineRun", func() {
+			name := nudging.NudgePipelineRunNameForBuild(buildPLR)
+			cancelled := &tektonv1.PipelineRun{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ownershipNamespace, UID: "uid-existing"},
+				Spec:       tektonv1.PipelineRunSpec{Status: tektonv1.PipelineRunSpecStatusCancelled},
+			}
+			base := ownershipFakeClient(ownershipPipelineServiceAccount(), cancelled)
+			rec := newNudgeCreateRecorder()
+
+			err := create(rec.client(base, "uid-nudge"))
+			Expect(errors.Is(err, nudging.ErrNudgeAttemptCancelled)).To(BeTrue())
+			Expect(rec.events).To(BeEmpty(), "no support object may be created for a cancelled PipelineRun")
+		})
+
+		It("uses a new PipelineRun and CA ConfigMap name once an attempt has failed", func() {
+			first := nudging.NudgePipelineRunNameForBuild(buildPLR)
+
+			buildPLR.Annotations = map[string]string{tektonconsts.NudgeCreateFailuresAnnotation: "1"}
+			second := nudging.NudgePipelineRunNameForBuild(buildPLR)
+			buildPLR.Annotations[tektonconsts.NudgeCreateFailuresAnnotation] = "2"
+			third := nudging.NudgePipelineRunNameForBuild(buildPLR)
+			Expect([]string{first, second, third}).To(HaveLen(3))
+			Expect(second).NotTo(Equal(first))
+			Expect(third).NotTo(Equal(second))
+
+			buildPLR.Annotations[tektonconsts.NudgeCreateFailuresAnnotation] = "garbage"
+			Expect(nudging.NudgePipelineRunNameForBuild(buildPLR)).To(Equal(first), "a malformed count is treated as no failure")
+
+			// The retry succeeds beside the cancelled first attempt.
+			cancelled := &tektonv1.PipelineRun{
+				ObjectMeta: metav1.ObjectMeta{Name: first, Namespace: ownershipNamespace, UID: "uid-old"},
+				Spec:       tektonv1.PipelineRunSpec{Status: tektonv1.PipelineRunSpecStatusCancelled},
+			}
+			base := ownershipFakeClient(ownershipPipelineServiceAccount(), cancelled)
+			buildPLR.Annotations[tektonconsts.NudgeCreateFailuresAnnotation] = "1"
+			Expect(create(newNudgeCreateRecorder().client(base, "uid-nudge"))).To(Succeed())
+
+			plr := ownershipGetPLR(base, second)
+			Expect(plr.Spec.Status).To(BeEmpty())
+			expectPlainOwnerRef(ownershipGetSecret(base, second).OwnerReferences, plr)
+			expectPlainOwnerRef(ownershipGetConfigMap(base, second).OwnerReferences, plr)
 		})
 
 		It("refuses a support object owned by a previous PipelineRun of the same name", func() {
@@ -727,6 +916,18 @@ var _ = Describe("Nudge support object ownership (STONEINTG-1907)", func() {
 
 			_, err := create(rec.client(base, "uid-batch"), "failing-batch", 0)
 			Expect(err).To(MatchError(ContainSubstring("creating Secret")))
+		})
+
+		It("cancels the batched PipelineRun it created when a support object cannot be created", func() {
+			base := ownershipFakeClient(ownershipPipelineServiceAccount())
+			rec := newNudgeCreateRecorder()
+			rec.failCreateKind = "Secret"
+
+			name, err := create(rec.client(base, "uid-batch"), "cancel-batch", 0)
+			Expect(errors.Is(err, nudging.ErrNudgeAttemptCancelled)).To(BeTrue())
+			Expect(name).To(BeEmpty())
+			Expect(string(ownershipGetPLR(base, nudging.BatchedNudgePipelineRunName("cancel-batch", 0)).Spec.Status)).
+				To(Equal(string(tektonv1.PipelineRunSpecStatusCancelled)))
 		})
 
 		It("returns an error when the batched ConfigMap cannot be created", func() {
