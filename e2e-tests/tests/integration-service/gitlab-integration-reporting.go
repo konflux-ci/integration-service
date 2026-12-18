@@ -77,7 +77,7 @@ var _ = framework.IntegrationServiceSuiteDescribe("Gitlab Status Reporting of In
 			mrID, mrSha, mrBranchName, err = createEphemeralGitlabStatusReportingMergeRequest(f, testNamespace, componentName, projectID)
 			gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
 
-			applicationName = createApp(*f, testNamespace)
+			applicationName = createApplication(*f, testNamespace)
 
 			// Wait for application to be available before creating integration test scenarios
 			gomega.Eventually(func() error {
@@ -97,10 +97,10 @@ var _ = framework.IntegrationServiceSuiteDescribe("Gitlab Status Reporting of In
 			}, time.Minute*5, time.Second*5).Should(gomega.Succeed(),
 				fmt.Sprintf("timed out waiting for PaC Repository CR for component %s in namespace %s", componentName, testNamespace))
 
-			integrationTestScenarioPass, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("", applicationName, testNamespace, gitURL, revision, pathInRepoPass, "", []string{}, nil)
+			integrationTestScenarioPass, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("", applicationName, testNamespace, gitURL, revision, pathInRepoPass, "", []string{}, nil, false)
 			gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
 
-			integrationTestScenarioFail, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("", applicationName, testNamespace, gitURL, revision, pathInRepoFail, "", []string{}, nil)
+			integrationTestScenarioFail, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("", applicationName, testNamespace, gitURL, revision, pathInRepoFail, "", []string{}, nil, false)
 			gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
 		})
 
@@ -407,5 +407,5 @@ func applyPrebuiltGitlabStatusReportingBuildPLR(f *framework.Framework, namespac
 	if spec.TargetProjectID == "" {
 		spec.TargetProjectID = projectNumericID
 	}
-	return applyPrebuiltBuildPLR(f, namespace, applicationName, componentName, spec)
+	return applyPrebuiltBuildPLR(f, namespace, applicationName, componentName, spec, false)
 }

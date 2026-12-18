@@ -20,8 +20,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// CreateSnapshotWithComponents creates a Snapshot using the given parameters.
-func (i *IntegrationController) CreateSnapshotWithComponents(snapshotName, componentName, applicationName, namespace string, snapshotComponents []appstudioApi.SnapshotComponent) (*appstudioApi.Snapshot, error) {
+// CreateSnapshotWithComponents creates a Snapshot. When usingComponentGroups is true the Snapshot is
+// associated with a ComponentGroup (new model); otherwise it is associated with an Application (legacy
+// model). Exactly one of Application or ComponentGroup is set.
+func (i *IntegrationController) CreateSnapshotWithComponents(snapshotName, componentName, componentGroupName, namespace string, snapshotComponents []appstudioApi.SnapshotComponent, usingComponentGroups bool) (*appstudioApi.Snapshot, error) {
 	snapshot := &appstudioApi.Snapshot{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      snapshotName,
@@ -33,15 +35,25 @@ func (i *IntegrationController) CreateSnapshotWithComponents(snapshotName, compo
 			},
 		},
 		Spec: appstudioApi.SnapshotSpec{
-			Application: applicationName,
-			Components:  snapshotComponents,
+			Components: snapshotComponents,
 		},
 	}
+
+	// TODO: remove this if statement and set spec.ComponentGroup in the block
+	// above when we remove old application model-specific code
+	if usingComponentGroups {
+		snapshot.Spec.ComponentGroup = componentGroupName
+	} else {
+		snapshot.Spec.Application = componentGroupName
+	}
+
 	return snapshot, i.KubeRest().Create(context.Background(), snapshot)
 }
 
-// CreateSnapshotWithImage creates a snapshot using an image.
-func (i *IntegrationController) CreateSnapshotWithImage(componentName, applicationName, namespace, containerImage string) (*appstudioApi.Snapshot, error) {
+// CreateSnapshotWithImage creates a snapshot using an image. When usingComponentGroups is true the
+// Snapshot is associated with a ComponentGroup (new model); otherwise it is associated with an
+// Application (legacy model).
+func (i *IntegrationController) CreateSnapshotWithImage(componentName, componentGroupName, namespace, containerImage string, usingComponentGroups bool) (*appstudioApi.Snapshot, error) {
 	snapshotComponents := []appstudioApi.SnapshotComponent{
 		{
 			Name:           componentName,
@@ -49,7 +61,7 @@ func (i *IntegrationController) CreateSnapshotWithImage(componentName, applicati
 		},
 	}
 	snapshotName := "snapshot-sample-" + utils.GenerateRandomString(4)
-	return i.CreateSnapshotWithComponents(snapshotName, componentName, applicationName, namespace, snapshotComponents)
+	return i.CreateSnapshotWithComponents(snapshotName, componentName, componentGroupName, namespace, snapshotComponents, usingComponentGroups)
 }
 
 // GetSnapshot returns the Snapshot in the namespace and nil if it's not found

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
+	konfluxappv1alpha1 "github.com/konflux-ci/application-api/api/konflux/v1alpha1"
 	imagecontroller "github.com/konflux-ci/image-controller/api/v1alpha1"
 	"github.com/konflux-ci/image-controller/pkg/quay"
 	"github.com/konflux-ci/operator-toolkit/metadata"
@@ -19,7 +20,6 @@ import (
 	"github.com/konflux-ci/integration-service/e2e-tests/pkg/constants"
 	"github.com/konflux-ci/integration-service/e2e-tests/pkg/framework"
 	"github.com/konflux-ci/integration-service/e2e-tests/pkg/utils"
-	"github.com/konflux-ci/integration-service/e2e-tests/pkg/utils/build"
 	"github.com/konflux-ci/integration-service/e2e-tests/pkg/utils/oci"
 	"github.com/konflux-ci/integration-service/gitops"
 	"github.com/konflux-ci/integration-service/helpers"
@@ -40,9 +40,17 @@ import (
 	gomega "github.com/onsi/gomega"
 )
 
+// prebuiltPullRequestNumber is a shared, monotonically increasing pull request number used by both
+// the ComponentGroup (this file) and the legacy Application (integration-application.go) prebuilt
+// PipelineRun helpers.
 var prebuiltPullRequestNumber int64 = 13650
 
-var _ = framework.IntegrationServiceSuiteDescribe("Integration Service E2E tests", ginkgo.Label("integration-service", "happy-path"), func() {
+// componentVersionForGeneralIntegration is the ComponentVersion name used by the ComponentGroup e2e
+// tests. It must match the build.konflux-ci.dev/version label applied to the prebuilt build
+// PipelineRuns so the build pipeline controller associates them with the ComponentGroup.
+const componentVersionForGeneralIntegration = "main"
+
+var _ = framework.IntegrationServiceSuiteDescribe("Integration Service ComponentGroup E2E tests", ginkgo.Label("integration-service", "happy-path", "component-group"), func() {
 	defer ginkgo.GinkgoRecover()
 
 	var f *framework.Framework
@@ -57,7 +65,7 @@ var _ = framework.IntegrationServiceSuiteDescribe("Integration Service E2E tests
 	var pipelineRunPush *pipeline.PipelineRun
 	var snapshot *appstudioApi.Snapshot
 	var snapshotPush *appstudioApi.Snapshot
-	var applicationName, componentName, testNamespace string
+	var componentGroupName, componentName, testNamespace string
 
 	ginkgo.AfterEach(framework.ReportFailure(&f))
 
@@ -68,21 +76,22 @@ var _ = framework.IntegrationServiceSuiteDescribe("Integration Service E2E tests
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 			testNamespace = f.UserNamespace
 
-			applicationName = createApp(*f, testNamespace)
-			componentName = createComponentWithoutPACMergeRequest(*f, testNamespace, applicationName)
+			// The ComponentGroup references its Components, so the Component must be created first.
+			componentName = createComponentWithoutPACMergeRequest(*f, testNamespace)
+			componentGroupName = createComponentGroup(*f, testNamespace, componentName)
 
 			// This scenario is created already opted into its-pipeline-<component>. default-its has no
 			// annotation and runs on the pull-request component Snapshot as the shared runner.
 			// The skipped scenario matches push only.
-			integrationTestScenario, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("", applicationName, testNamespace, gitURL, revision, pathInRepoPass, "", []string{"application"}, map[string]string{
+			integrationTestScenario, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("", componentGroupName, testNamespace, gitURL, revision, pathInRepoPass, "", []string{"application"}, map[string]string{
 				tektonconsts.ComponentServiceAccountAnnotation: "true",
-			})
+			}, true)
 			gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
 
-			defaultIntegrationTestScenario, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("default-its", applicationName, testNamespace, gitURL, revision, pathInRepoPass, "", []string{"pull_request"}, nil)
+			defaultIntegrationTestScenario, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("default-its", componentGroupName, testNamespace, gitURL, revision, pathInRepoPass, "", []string{"pull_request"}, nil, true)
 			gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
 
-			skippedIntegrationTestScenario, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("skipped-its", applicationName, testNamespace, gitURL, revision, pathInRepoPass, "", []string{"push"}, nil)
+			skippedIntegrationTestScenario, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("skipped-its", componentGroupName, testNamespace, gitURL, revision, pathInRepoPass, "", []string{"push"}, nil, true)
 			gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
 
 			// A prebuilt PipelineRun can produce a Snapshot in seconds, so make sure the component account
@@ -108,7 +117,7 @@ var _ = framework.IntegrationServiceSuiteDescribe("Integration Service E2E tests
 			}, time.Minute, 2*time.Second).Should(gomega.Succeed(),
 				fmt.Sprintf("timeout waiting for ServiceAccount %s and ImageRepository push secret readiness", accountName))
 
-			pipelineRun, err = applyPrebuiltBuildPLR(f, testNamespace, applicationName, componentName, prebuiltBuildPLRSpec{})
+			pipelineRun, err = applyPrebuiltBuildPLR(f, testNamespace, componentGroupName, componentName, prebuiltBuildPLRSpec{}, true)
 			gomega.Expect(err).NotTo(gomega.HaveOccurred(), "Failed to create PipelineRun from pre-built artifact")
 
 			ginkgo.GinkgoWriter.Printf("Created pre-built PipelineRun %s in namespace %s\n", pipelineRun.Name, testNamespace)
@@ -116,13 +125,13 @@ var _ = framework.IntegrationServiceSuiteDescribe("Integration Service E2E tests
 
 		ginkgo.AfterAll(func() {
 			if !ginkgo.CurrentSpecReport().Failed() {
-				cleanup(*f, testNamespace, applicationName, componentName, snapshotPush)
+				cleanup(*f, testNamespace, componentGroupName, componentName, snapshotPush)
 			}
 			// Note: No PaC branch cleanup needed - configure-pac-no-mr doesn't create branches
 		})
 		ginkgo.When("the pre-built PipelineRun is applied", func() {
 			ginkgo.It("checks if the BuildPipelineRun have the annotation of chains signed", func() {
-				gomega.Expect(f.AsKubeDeveloper.IntegrationController.WaitForBuildPipelineRunToGetAnnotated(testNamespace, applicationName, componentName, chainsSignedAnnotation)).To(gomega.Succeed())
+				gomega.Expect(f.AsKubeDeveloper.IntegrationController.WaitForBuildPipelineRunToGetAnnotated(testNamespace, componentGroupName, componentName, chainsSignedAnnotation)).To(gomega.Succeed())
 			})
 
 			ginkgo.It("checks if the Snapshot is created", func() {
@@ -131,14 +140,14 @@ var _ = framework.IntegrationServiceSuiteDescribe("Integration Service E2E tests
 			})
 
 			ginkgo.It("checks if the Build PipelineRun got annotated with Snapshot name", func() {
-				gomega.Expect(f.AsKubeDeveloper.IntegrationController.WaitForBuildPipelineRunToGetAnnotated(testNamespace, applicationName, componentName, snapshotAnnotation)).To(gomega.Succeed())
+				gomega.Expect(f.AsKubeDeveloper.IntegrationController.WaitForBuildPipelineRunToGetAnnotated(testNamespace, componentGroupName, componentName, snapshotAnnotation)).To(gomega.Succeed())
 			})
 
 			ginkgo.It("verifies that the finalizer has been removed from the build pipelinerun", func() {
 				timeout := "60s"
 				interval := "1s"
 				gomega.Eventually(func() error {
-					pipelineRun, err = f.AsKubeDeveloper.IntegrationController.GetBuildPipelineRun(componentName, applicationName, testNamespace, false, "")
+					pipelineRun, err = f.AsKubeDeveloper.IntegrationController.GetBuildPipelineRun(componentName, componentGroupName, testNamespace, false, "")
 					gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
 					if controllerutil.ContainsFinalizer(pipelineRun, pipelinerunFinalizerByIntegrationService) {
 						return fmt.Errorf("build pipelineRun %s/%s still contains the finalizer: %s", pipelineRun.GetNamespace(), pipelineRun.GetName(), pipelinerunFinalizerByIntegrationService)
@@ -148,7 +157,7 @@ var _ = framework.IntegrationServiceSuiteDescribe("Integration Service E2E tests
 			})
 
 			ginkgo.It("checks if all of the integrationPipelineRuns passed", ginkgo.Label("slow"), func() {
-				gomega.Expect(f.AsKubeDeveloper.IntegrationController.WaitForAllIntegrationPipelinesToBeFinished(testNamespace, applicationName, snapshot, []string{integrationTestScenario.Name, defaultIntegrationTestScenario.Name})).To(gomega.Succeed())
+				gomega.Expect(f.AsKubeDeveloper.IntegrationController.WaitForAllIntegrationPipelinesToBeFinished(testNamespace, componentGroupName, snapshot, []string{integrationTestScenario.Name, defaultIntegrationTestScenario.Name}, true)).To(gomega.Succeed())
 			})
 
 			ginkgo.It("runs the integration PipelineRun as the its-pipeline ServiceAccount with the component image params", func() {
@@ -182,7 +191,7 @@ var _ = framework.IntegrationServiceSuiteDescribe("Integration Service E2E tests
 
 				// Verify the ServiceAccount and its RoleBinding are owned by the Component and the
 				// RoleBinding references the expected integration pipeline ClusterRole.
-				component, err := f.AsKubeAdmin.HasController.GetComponent(componentName, testNamespace)
+				component, err := f.AsKubeAdmin.HasController.GetKonfluxComponent(componentName, testNamespace)
 				gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
 				gomega.Expect(sa.OwnerReferences).To(gomega.ContainElement(gomega.HaveField("UID", component.UID)))
 				rb, err := f.AsKubeAdmin.CommonController.KubeInterface().RbacV1().RoleBindings(testNamespace).Get(context.Background(), accountName, metav1.GetOptions{})
@@ -226,7 +235,7 @@ var _ = framework.IntegrationServiceSuiteDescribe("Integration Service E2E tests
 			})
 
 			ginkgo.It("checks if the finalizer was removed from all of the related Integration pipelineRuns", func() {
-				gomega.Expect(f.AsKubeDeveloper.IntegrationController.WaitForFinalizerToGetRemovedFromAllIntegrationPipelineRuns(testNamespace, applicationName, snapshot, []string{integrationTestScenario.Name, defaultIntegrationTestScenario.Name})).To(gomega.Succeed())
+				gomega.Expect(f.AsKubeDeveloper.IntegrationController.WaitForFinalizerToGetRemovedFromAllIntegrationPipelineRuns(testNamespace, componentGroupName, snapshot, []string{integrationTestScenario.Name, defaultIntegrationTestScenario.Name}, true)).To(gomega.Succeed())
 			})
 		})
 
@@ -239,7 +248,7 @@ var _ = framework.IntegrationServiceSuiteDescribe("Integration Service E2E tests
 		ginkgo.When("a component Snapshot names a component that has no ImageRepository", func() {
 			ginkgo.It("should run the integration PipelineRun as the shared runner ServiceAccount with the no-push-secret reason", func() {
 				sampleImage := "quay.io/redhat-appstudio/sample-image@sha256:841328df1b9f8c4087adbdcfec6cc99ac8308805dea83f6d415d6fb8d40227c1"
-				fallbackSnapshot, err := f.AsKubeAdmin.IntegrationController.CreateSnapshotWithImage(componentName+"-no-repository", applicationName, testNamespace, sampleImage)
+				fallbackSnapshot, err := f.AsKubeAdmin.IntegrationController.CreateSnapshotWithImage(componentName+"-no-repository", componentGroupName, testNamespace, sampleImage, true)
 				gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
 
 				testPipelineRun, err := f.AsKubeDeveloper.IntegrationController.WaitForIntegrationPipelineToGetStarted(integrationTestScenario.Name, fallbackSnapshot.Name, testNamespace)
@@ -250,9 +259,9 @@ var _ = framework.IntegrationServiceSuiteDescribe("Integration Service E2E tests
 		})
 
 		ginkgo.It("creates a ReleasePlan", func() {
-			_, err = f.AsKubeAdmin.ReleaseController.CreateReleasePlan(autoReleasePlan, testNamespace, applicationName, targetReleaseNamespace, "", nil, nil, nil)
+			_, err = f.AsKubeAdmin.ReleaseController.CreateReleasePlan(autoReleasePlan, testNamespace, componentGroupName, targetReleaseNamespace, "", nil, nil, nil)
 			gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
-			testScenarios, err := f.AsKubeAdmin.IntegrationController.GetIntegrationTestScenarios(applicationName, testNamespace)
+			testScenarios, err := f.AsKubeAdmin.IntegrationController.GetIntegrationTestScenarios(componentGroupName, testNamespace, true)
 			gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
 			for _, testScenario := range *testScenarios {
 				ginkgo.GinkgoWriter.Printf("IntegrationTestScenario %s is found\n", testScenario.Name)
@@ -260,10 +269,10 @@ var _ = framework.IntegrationServiceSuiteDescribe("Integration Service E2E tests
 		})
 
 		ginkgo.It("applies a pre-built PipelineRun for a push event", func() {
-			pipelineRunPush, err = applyPrebuiltBuildPLR(f, testNamespace, applicationName, componentName, prebuiltBuildPLRSpec{
+			pipelineRunPush, err = applyPrebuiltBuildPLR(f, testNamespace, componentGroupName, componentName, prebuiltBuildPLRSpec{
 				EventType:  tektonconsts.PipelineAsCodePushType,
 				TimeOffset: 2 * time.Minute,
-			})
+			}, true)
 			gomega.Expect(err).NotTo(gomega.HaveOccurred(), "Failed to create push PipelineRun from pre-built artifact")
 
 			snapshotPush, err = f.AsKubeDeveloper.IntegrationController.WaitForSnapshotToGetCreated("", pipelineRunPush.Name, componentName, testNamespace)
@@ -281,12 +290,26 @@ var _ = framework.IntegrationServiceSuiteDescribe("Integration Service E2E tests
 						return fmt.Errorf("failed to get push Snapshot %s/%s: %w", testNamespace, snapshotPush.Name, err)
 					}
 
-					component, err := f.AsKubeAdmin.HasController.GetComponentByApplicationName(applicationName, testNamespace)
+					// In the ComponentGroup model the Global Candidate List lives on the ComponentGroup
+					// status rather than the Component status.
+					componentGroup, err := f.AsKubeAdmin.HasController.GetComponentGroup(componentGroupName, testNamespace)
 					if err != nil {
-						return fmt.Errorf("failed to get Component for application %s/%s: %w", testNamespace, applicationName, err)
+						return fmt.Errorf("failed to get ComponentGroup %s/%s: %w", testNamespace, componentGroupName, err)
 					}
-					if component.Status.LastPromotedImage != expectedLastPromotedImage {
-						return fmt.Errorf("component %s/%s global candidate lastPromotedImage = %q, want %q", component.Namespace, component.Name, component.Status.LastPromotedImage, expectedLastPromotedImage)
+					var lastPromotedImage string
+					found := false
+					for _, entry := range componentGroup.Status.GlobalCandidateList {
+						if entry.Name == componentName && entry.Version == componentVersionForGeneralIntegration {
+							lastPromotedImage = entry.LastPromotedImage
+							found = true
+							break
+						}
+					}
+					if !found {
+						return fmt.Errorf("ComponentGroup %s/%s has no Global Candidate List entry for component %s version %s", componentGroup.Namespace, componentGroup.Name, componentName, componentVersionForGeneralIntegration)
+					}
+					if lastPromotedImage != expectedLastPromotedImage {
+						return fmt.Errorf("ComponentGroup %s/%s global candidate lastPromotedImage = %q, want %q", componentGroup.Namespace, componentGroup.Name, lastPromotedImage, expectedLastPromotedImage)
 					}
 					return nil
 
@@ -294,7 +317,7 @@ var _ = framework.IntegrationServiceSuiteDescribe("Integration Service E2E tests
 			})
 
 			ginkgo.It("checks if all of the integrationPipelineRuns created by push event passed", ginkgo.Label("slow"), func() {
-				gomega.Expect(f.AsKubeAdmin.IntegrationController.WaitForAllIntegrationPipelinesToBeFinished(testNamespace, applicationName, snapshotPush, []string{integrationTestScenario.Name})).To(gomega.Succeed(), "Error when waiting for one of the integration pipelines to finish in %s namespace", testNamespace)
+				gomega.Expect(f.AsKubeAdmin.IntegrationController.WaitForAllIntegrationPipelinesToBeFinished(testNamespace, componentGroupName, snapshotPush, []string{integrationTestScenario.Name}, true)).To(gomega.Succeed(), "Error when waiting for one of the integration pipelines to finish in %s namespace", testNamespace)
 			})
 
 			ginkgo.It("checks if a Release is created successfully", func() {
@@ -309,10 +332,10 @@ var _ = framework.IntegrationServiceSuiteDescribe("Integration Service E2E tests
 
 		ginkgo.It("removes the its-pipeline ServiceAccount and RoleBinding when the Component is deleted", func() {
 			accountName := helpers.ComponentIntegrationPipelineServiceAccountName(componentName)
-			gomega.Expect(f.AsKubeAdmin.HasController.DeleteComponent(componentName, testNamespace, false)).To(gomega.Succeed())
+			gomega.Expect(f.AsKubeAdmin.HasController.DeleteKonfluxComponent(componentName, testNamespace, false)).To(gomega.Succeed())
 
 			// The Component owns both objects, so garbage collection removes them once it is gone.
-			// This application has no other component, so deletion does not build a replacement snapshot.
+			// This ComponentGroup has no other component, so deletion does not build a replacement snapshot.
 			gomega.Eventually(func(g gomega.Gomega) {
 				_, err := f.AsKubeAdmin.CommonController.KubeInterface().CoreV1().ServiceAccounts(testNamespace).Get(context.Background(), accountName, metav1.GetOptions{})
 				g.Expect(k8serrors.IsNotFound(err)).To(gomega.BeTrue())
@@ -329,30 +352,30 @@ var _ = framework.IntegrationServiceSuiteDescribe("Integration Service E2E tests
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 			testNamespace = f.UserNamespace
 
-			applicationName = createApp(*f, testNamespace)
-			componentName = createComponentWithoutPACMergeRequest(*f, testNamespace, applicationName)
+			componentName = createComponentWithoutPACMergeRequest(*f, testNamespace)
+			componentGroupName = createComponentGroup(*f, testNamespace, componentName)
 
-			integrationTestScenario, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("", applicationName, testNamespace, gitURL, revision, pathInRepoFail, "", []string{"pull_request"}, nil)
+			integrationTestScenario, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("", componentGroupName, testNamespace, gitURL, revision, pathInRepoFail, "", []string{"pull_request"}, nil, true)
 			gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
 
-			skippedIntegrationTestScenario, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("skipped-its-fail", applicationName, testNamespace, gitURL, revision, pathInRepoFail, "", []string{"group"}, nil)
+			skippedIntegrationTestScenario, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("skipped-its-fail", componentGroupName, testNamespace, gitURL, revision, pathInRepoFail, "", []string{"group"}, nil, true)
 			gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
 
-			pipelineRun, err = applyPrebuiltBuildPLR(f, testNamespace, applicationName, componentName, prebuiltBuildPLRSpec{
+			pipelineRun, err = applyPrebuiltBuildPLR(f, testNamespace, componentGroupName, componentName, prebuiltBuildPLRSpec{
 				TimeOffset: time.Minute,
-			})
+			}, true)
 			gomega.Expect(err).NotTo(gomega.HaveOccurred(), "Failed to create PipelineRun from pre-built artifact")
 		})
 
 		ginkgo.AfterAll(func() {
 			if !ginkgo.CurrentSpecReport().Failed() {
-				cleanup(*f, testNamespace, applicationName, componentName, snapshotPush)
+				cleanup(*f, testNamespace, componentGroupName, componentName, snapshotPush)
 			}
 			// Note: No PaC branch cleanup needed - configure-pac-no-mr doesn't create branches
 		})
 
 		ginkgo.It("checks if the BuildPipelineRun have the annotation of chains signed", func() {
-			gomega.Expect(f.AsKubeDeveloper.IntegrationController.WaitForBuildPipelineRunToGetAnnotated(testNamespace, applicationName, componentName, chainsSignedAnnotation)).To(gomega.Succeed())
+			gomega.Expect(f.AsKubeDeveloper.IntegrationController.WaitForBuildPipelineRunToGetAnnotated(testNamespace, componentGroupName, componentName, chainsSignedAnnotation)).To(gomega.Succeed())
 		})
 
 		ginkgo.It("checks if the Snapshot is created", func() {
@@ -361,11 +384,11 @@ var _ = framework.IntegrationServiceSuiteDescribe("Integration Service E2E tests
 		})
 
 		ginkgo.It("checks if the Build PipelineRun got annotated with Snapshot name", func() {
-			gomega.Expect(f.AsKubeDeveloper.IntegrationController.WaitForBuildPipelineRunToGetAnnotated(testNamespace, applicationName, componentName, snapshotAnnotation)).To(gomega.Succeed())
+			gomega.Expect(f.AsKubeDeveloper.IntegrationController.WaitForBuildPipelineRunToGetAnnotated(testNamespace, componentGroupName, componentName, snapshotAnnotation)).To(gomega.Succeed())
 		})
 
 		ginkgo.It("checks if all of the integrationPipelineRuns finished", ginkgo.Label("slow"), func() {
-			gomega.Expect(f.AsKubeDeveloper.IntegrationController.WaitForAllIntegrationPipelinesToBeFinished(testNamespace, applicationName, snapshot, []string{integrationTestScenario.Name})).To(gomega.Succeed())
+			gomega.Expect(f.AsKubeDeveloper.IntegrationController.WaitForAllIntegrationPipelinesToBeFinished(testNamespace, componentGroupName, snapshot, []string{integrationTestScenario.Name}, true)).To(gomega.Succeed())
 		})
 
 		ginkgo.It("checks if the failed status of integration test is reported in the Snapshot", func() {
@@ -400,11 +423,11 @@ var _ = framework.IntegrationServiceSuiteDescribe("Integration Service E2E tests
 		})
 
 		ginkgo.It("checks if the finalizer was removed from all of the related Integration pipelineRuns", func() {
-			gomega.Expect(f.AsKubeDeveloper.IntegrationController.WaitForFinalizerToGetRemovedFromAllIntegrationPipelineRuns(testNamespace, applicationName, snapshot, []string{integrationTestScenario.Name})).To(gomega.Succeed())
+			gomega.Expect(f.AsKubeDeveloper.IntegrationController.WaitForFinalizerToGetRemovedFromAllIntegrationPipelineRuns(testNamespace, componentGroupName, snapshot, []string{integrationTestScenario.Name}, true)).To(gomega.Succeed())
 		})
 
 		ginkgo.It("creates a new IntegrationTestScenario", func() {
-			newIntegrationTestScenario, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("", applicationName, testNamespace, gitURL, revision, pathInRepoPass, "", []string{}, nil)
+			newIntegrationTestScenario, err = f.AsKubeAdmin.IntegrationController.CreateIntegrationTestScenario("", componentGroupName, testNamespace, gitURL, revision, pathInRepoPass, "", []string{}, nil, true)
 			gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
 		})
 
@@ -438,7 +461,7 @@ var _ = framework.IntegrationServiceSuiteDescribe("Integration Service E2E tests
 			})
 
 			ginkgo.It("checks if all integration pipelineRuns finished successfully", ginkgo.Label("slow"), func() {
-				gomega.Expect(f.AsKubeDeveloper.IntegrationController.WaitForAllIntegrationPipelinesToBeFinished(testNamespace, applicationName, snapshot, []string{integrationTestScenario.Name, newIntegrationTestScenario.Name})).To(gomega.Succeed())
+				gomega.Expect(f.AsKubeDeveloper.IntegrationController.WaitForAllIntegrationPipelinesToBeFinished(testNamespace, componentGroupName, snapshot, []string{integrationTestScenario.Name, newIntegrationTestScenario.Name}, true)).To(gomega.Succeed())
 			})
 
 			ginkgo.It("checks if the name of the re-triggered pipelinerun is reported in the Snapshot", ginkgo.FlakeAttempts(3), func() {
@@ -466,10 +489,10 @@ var _ = framework.IntegrationServiceSuiteDescribe("Integration Service E2E tests
 		})
 
 		ginkgo.It("applies a pre-built PipelineRun for a push event", func() {
-			pipelineRunPush, err = applyPrebuiltBuildPLR(f, testNamespace, applicationName, componentName, prebuiltBuildPLRSpec{
+			pipelineRunPush, err = applyPrebuiltBuildPLR(f, testNamespace, componentGroupName, componentName, prebuiltBuildPLRSpec{
 				EventType:  tektonconsts.PipelineAsCodePushType,
 				TimeOffset: 3 * time.Minute,
-			})
+			}, true)
 			gomega.Expect(err).NotTo(gomega.HaveOccurred(), "Failed to create push PipelineRun from pre-built artifact")
 
 			snapshotPush, err = f.AsKubeDeveloper.IntegrationController.WaitForSnapshotToGetCreated("", pipelineRunPush.Name, componentName, testNamespace)
@@ -503,7 +526,13 @@ type prebuiltBuildPLRSpec struct {
 	BreakSnapshotCreation bool
 }
 
-func applyPrebuiltBuildPLR(f *framework.Framework, namespace, applicationName, componentName string, spec prebuiltBuildPLRSpec) (*pipeline.PipelineRun, error) {
+// applyPrebuiltBuildPLR creates a prebuilt build PipelineRun. When usingComponentGroups is true the
+// run targets the ComponentGroup (new) model; otherwise it targets the Application (legacy) model.
+// The ownerName is used as the appstudio.openshift.io/application label value so the e2e PipelineRun
+// selectors can find the run; the build pipeline controller itself keys the ComponentGroup model off
+// the build.konflux-ci.dev/version label instead.
+// TODO: remove usingComponentGroups bool when we get rid of old application-specific code
+func applyPrebuiltBuildPLR(f *framework.Framework, namespace, ownerName, componentName string, spec prebuiltBuildPLRSpec, usingComponentGroups bool) (*pipeline.PipelineRun, error) {
 	image := spec.Image
 	if image == "" {
 		image = prebuiltImageForGeneralIntegration
@@ -527,7 +556,7 @@ func applyPrebuiltBuildPLR(f *framework.Framework, namespace, applicationName, c
 		preBuildPLR,
 		namespace,
 		utils.GeneratePipelineRunName("prebuilt-plr"),
-		applicationName,
+		ownerName,
 		componentName,
 	)
 
@@ -539,10 +568,18 @@ func applyPrebuiltBuildPLR(f *framework.Framework, namespace, applicationName, c
 	}
 
 	preBuildPLR.Labels[tektonconsts.PipelineRunTypeLabel] = tektonconsts.PipelineRunBuildType
-	preBuildPLR.Labels[tektonconsts.PipelineRunApplicationLabel] = applicationName
+	preBuildPLR.Labels[tektonconsts.PipelineRunApplicationLabel] = ownerName
 	preBuildPLR.Labels[tektonconsts.PipelineRunComponentLabel] = componentName
 	preBuildPLR.Labels["app.kubernetes.io/managed-by"] = "pipelinesascode.tekton.dev"
 	preBuildPLR.Labels[tektonconsts.PipelineAsCodeEventTypeLabel] = spec.EventType
+	// Processing for the ComponentGroup model: the build pipeline controller treats a build PLR as a
+	// ComponentGroup build when it carries the component version label, so ensure it is set to the
+	// ComponentGroup's ComponentVersion name.
+	if usingComponentGroups {
+		setComponentVersionLabel(preBuildPLR)
+	} else {
+		removeComponentVersionLabel(preBuildPLR)
+	}
 	preBuildPLR.Annotations[tektonconsts.PipelineRunChainsSignedAnnotation] = "true"
 	preBuildPLR.Annotations[tektonconsts.PipelineAsCodeTargetBranchAnnotation] = spec.TargetBranch
 	preBuildPLR.Annotations[tektonconsts.PipelineAsCodeSourceRepoOrg] = spec.SourceRepoOrg
@@ -647,13 +684,26 @@ func applyPrebuiltBuildPLR(f *framework.Framework, namespace, applicationName, c
 	return f.AsKubeAdmin.TektonController.CreatePipelineRunAndRestoreStatus(preBuildPLR, preBuildPLRStatus, namespace)
 }
 
-func createApp(f framework.Framework, testNamespace string) string {
-	applicationName := fmt.Sprintf("integ-app-%s", utils.GenerateRandomString(4))
+// setComponentVersionLabel adds the component version label to the build PipelineRun if it is not
+// already present, setting its value to the ComponentGroup's ComponentVersion name. The presence of
+// this label is what tells the build pipeline controller to process the PipelineRun as part of a
+// ComponentGroup rather than an Application.
+// TODO: remove this function when we deprecate the old model. It will be redundant at this point
+func setComponentVersionLabel(preBuildPLR *pipeline.PipelineRun) {
+	if _, ok := preBuildPLR.Labels[tektonconsts.PipelineRunComponentVersionLabel]; !ok {
+		preBuildPLR.Labels[tektonconsts.PipelineRunComponentVersionLabel] = componentVersionForGeneralIntegration
+	}
+}
 
-	_, err := f.AsKubeAdmin.HasController.CreateApplication(applicationName, testNamespace)
+// createComponentGroup creates a ComponentGroup grouping the given component at the
+// componentVersionForGeneralIntegration version and returns its name.
+func createComponentGroup(f framework.Framework, testNamespace, componentName string) string {
+	componentGroupName := fmt.Sprintf("integ-cg-%s", utils.GenerateRandomString(4))
+
+	_, err := f.AsKubeAdmin.HasController.CreateComponentGroup(componentGroupName, testNamespace, componentVersionForGeneralIntegration, componentName)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
-	return applicationName
+	return componentGroupName
 }
 
 // ensureBuildPipelineServiceAccount pre-creates the per-component build ServiceAccount before the
@@ -668,45 +718,38 @@ func ensureBuildPipelineServiceAccount(f framework.Framework, testNamespace, com
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 }
 
-func createComponentWithoutPACMergeRequest(f framework.Framework, testNamespace, applicationName string) string {
+// createComponentWithoutPACMergeRequest creates a konflux-ci.dev Component (new model) without
+// opening a PaC merge request and returns its name.
+func createComponentWithoutPACMergeRequest(f framework.Framework, testNamespace string) string {
 	componentName := fmt.Sprintf("%s-%s", "test-component-prebuilt", utils.GenerateRandomString(6))
-	createComponentWithoutPACMergeRequestForRepo(f, testNamespace, applicationName, componentName, componentGitSourceURLForGeneralIntegration, componentDefaultBranch)
+	createComponentWithoutPACMergeRequestForRepo(f, testNamespace, componentName, componentGitSourceURLForGeneralIntegration, componentDefaultBranch)
 	return componentName
 }
 
-func createComponentWithoutPACMergeRequestForRepo(f framework.Framework, testNamespace, applicationName, componentName, componentRepoURL, revision string) *appstudioApi.Component {
+// createComponentWithoutPACMergeRequestForRepo creates a konflux-ci.dev Component (new model) for the
+// given repository without opening a PaC merge request, so no automatic build PipelineRun is
+// triggered. The image-controller still provisions an ImageRepository via the request annotation.
+func createComponentWithoutPACMergeRequestForRepo(f framework.Framework, testNamespace, componentName, componentRepoURL, revision string) *konfluxappv1alpha1.Component {
 	ensureBuildPipelineServiceAccount(f, testNamespace, componentName)
 
-	componentObj := appstudioApi.ComponentSpec{
-		ComponentName: componentName,
-		Application:   applicationName,
-		Source: appstudioApi.ComponentSource{
-			ComponentSourceUnion: appstudioApi.ComponentSourceUnion{
-				GitSource: &appstudioApi.GitSource{
-					URL:      componentRepoURL,
-					Revision: revision,
-				},
-			},
-		},
-	}
-	buildPipelineAnnotation := build.GetBuildPipelineBundleAnnotation(constants.DockerBuild)
-	component, err := f.AsKubeAdmin.HasController.CreateComponentWithoutPACMergeRequest(componentObj, testNamespace, applicationName, buildPipelineAnnotation)
+	annotations := utils.MergeMaps(constants.ComponentPaCNoMRRequestAnnotation, constants.ImageControllerAnnotationRequestPublicRepo)
+	component, err := f.AsKubeAdmin.HasController.CreateKonfluxComponent(componentName, testNamespace, componentRepoURL, revision, componentVersionForGeneralIntegration, annotations)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
 	return component
 }
 
-func cleanup(f framework.Framework, testNamespace, applicationName, componentName string, snapshot *appstudioApi.Snapshot) {
+func cleanup(f framework.Framework, testNamespace, componentGroupName, componentName string, snapshot *appstudioApi.Snapshot) {
 	if !ginkgo.CurrentSpecReport().Failed() {
 		gomega.Expect(f.AsKubeAdmin.IntegrationController.DeleteSnapshot(snapshot, testNamespace)).To(gomega.Succeed())
-		integrationTestScenarios, err := f.AsKubeAdmin.IntegrationController.GetIntegrationTestScenarios(applicationName, testNamespace)
+		integrationTestScenarios, err := f.AsKubeAdmin.IntegrationController.GetIntegrationTestScenarios(componentGroupName, testNamespace, true)
 		gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
 
 		for _, testScenario := range *integrationTestScenarios {
 			gomega.Expect(f.AsKubeAdmin.IntegrationController.DeleteIntegrationTestScenario(&testScenario, testNamespace)).To(gomega.Succeed())
 		}
-		gomega.Expect(f.AsKubeAdmin.HasController.DeleteComponent(componentName, testNamespace, false)).To(gomega.Succeed())
-		gomega.Expect(f.AsKubeAdmin.HasController.DeleteApplication(applicationName, testNamespace, false)).To(gomega.Succeed())
+		gomega.Expect(f.AsKubeAdmin.HasController.DeleteKonfluxComponent(componentName, testNamespace, false)).To(gomega.Succeed())
+		gomega.Expect(f.AsKubeAdmin.HasController.DeleteComponentGroup(componentGroupName, testNamespace, false)).To(gomega.Succeed())
 		err = deleteQuayRepo(componentName, testNamespace)
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	}

@@ -32,10 +32,12 @@ func (i *IntegrationController) createScenarioWithRetry(integrationTestScenario 
 	return integrationTestScenario, lastErr
 }
 
-// CreateIntegrationTestScenario creates beta1 version integrationTestScenario.
+// CreateIntegrationTestScenario creates a beta2 IntegrationTestScenario. When usingComponentGroups is
+// true the scenario is associated with a ComponentGroup (new model); otherwise it is associated with an
+// Application (legacy model). Exactly one of Application or ComponentGroup must be set.
 // annotations are set on the object before it is created, so a controller that writes
 // status immediately after create does not race an update that opts the scenario in.
-func (i *IntegrationController) CreateIntegrationTestScenario(itsName, applicationName, namespace, gitURL, revision, pathInRepo, kind string, contexts []string, annotations map[string]string) (*integrationv1beta2.IntegrationTestScenario, error) {
+func (i *IntegrationController) CreateIntegrationTestScenario(itsName, componentGroupName, namespace, gitURL, revision, pathInRepo, kind string, contexts []string, annotations map[string]string, usingComponentGroups bool) (*integrationv1beta2.IntegrationTestScenario, error) {
 	if itsName == "" {
 		itsName = "integration-test-" + utils.GenerateRandomString(4)
 	}
@@ -63,7 +65,6 @@ func (i *IntegrationController) CreateIntegrationTestScenario(itsName, applicati
 			Annotations: annotations,
 		},
 		Spec: integrationv1beta2.IntegrationTestScenarioSpec{
-			Application: applicationName,
 			ResolverRef: integrationv1beta2.ResolverRef{
 				Resolver: "git",
 				Params:   params,
@@ -72,10 +73,17 @@ func (i *IntegrationController) CreateIntegrationTestScenario(itsName, applicati
 		},
 	}
 
+	// TODO: remove this block when we deprecate the oldl model and set
+	// ComponentGroup in the spec above
+	if usingComponentGroups {
+		integrationTestScenario.Spec.ComponentGroup = componentGroupName
+	} else {
+		integrationTestScenario.Spec.Application = componentGroupName
+	}
+
 	// Add kind parameter if provided and is "pipelineRun"
 	if strings.EqualFold(kind, "pipelineRun") {
 		integrationTestScenario.Spec.ResolverRef.ResourceKind = "pipelinerun"
-
 	}
 
 	if len(contexts) > 0 {
@@ -142,8 +150,10 @@ func (i *IntegrationController) CreateOptionalIntegrationTestScenario(itsName, a
 	return i.createScenarioWithRetry(integrationTestScenario)
 }
 
-// Get return the status from the Application Custom Resource object.
-func (i *IntegrationController) GetIntegrationTestScenarios(applicationName, namespace string) (*[]integrationv1beta2.IntegrationTestScenario, error) {
+// GetIntegrationTestScenarios returns the IntegrationTestScenarios associated with the given name.
+// When usingComponentGroups is true the name is treated as a ComponentGroup (new model); otherwise it
+// is treated as an Application (legacy model).
+func (i *IntegrationController) GetIntegrationTestScenarios(componentGroupName, namespace string, usingComponentGroups bool) (*[]integrationv1beta2.IntegrationTestScenario, error) {
 	opts := []client.ListOption{
 		client.InNamespace(namespace),
 	}
@@ -156,7 +166,12 @@ func (i *IntegrationController) GetIntegrationTestScenarios(applicationName, nam
 
 	items := make([]integrationv1beta2.IntegrationTestScenario, 0)
 	for _, t := range integrationTestScenarioList.Items {
-		if t.Spec.Application == applicationName {
+		// TODO: get rid of usingComponentGroups bool and second if statement
+		// when we remove application model-specific code
+		if usingComponentGroups && t.Spec.ComponentGroup == componentGroupName {
+			items = append(items, t)
+		}
+		if !usingComponentGroups && t.Spec.Application == componentGroupName {
 			items = append(items, t)
 		}
 	}
