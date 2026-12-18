@@ -51,6 +51,7 @@ type BatchPhase = konfluxv1beta2.BatchPhase
 type AccumulatedEntry = konfluxv1beta2.AccumulatedEntry
 type FailedEntry = konfluxv1beta2.FailedEntry
 type ActiveBatch = konfluxv1beta2.ActiveBatch
+type MissingReferences = konfluxv1beta2.MissingReferences
 type NudgeConfigStatus = konfluxv1beta2.NudgeConfigStatus
 type NudgeConfig = konfluxv1beta2.NudgeConfig
 type NudgeConfigList = konfluxv1beta2.NudgeConfigList

@@ -42,15 +42,46 @@ const (
 	BatchDefaultsNotImplementedMessage = "spec.batchDefaults is reserved; integration-service does not apply these defaults yet."
 )
 
-// FindMissingNudgeConfigReferences returns a boolean indicating any missing nudgeConfig references and an accompanying message
-// for a given list of components and nudge relationships
-func FindMissingNudgeConfigReferences(components []applicationapiv1alpha1.Component, nudges []v1beta2.NudgeRelationship, namespace string) (bool, string) {
+// MissingNudgeReferences holds the deduplicated missing 'from' and 'to' component
+// references of a NudgeConfig, computed by FindMissingNudgeConfigReferences.
+type MissingNudgeReferences struct {
+	// From lists the missing 'from' references as component or component/version strings.
+	From []string
+	// To lists the missing 'to' references as component or component/version strings.
+	To []string
+}
+
+// Found returns true when any nudge reference is missing.
+func (m MissingNudgeReferences) Found() bool {
+	return len(m.From) > 0 || len(m.To) > 0
+}
+
+// Message returns the human-readable message describing the missing references
+// in the given namespace. Returns an empty string when nothing is missing.
+func (m MissingNudgeReferences) Message(namespace string) string {
+	if !m.Found() {
+		return ""
+	}
+	msg := fmt.Sprintf("NudgeConfig references non-existent Component(s) in namespace %q", namespace)
+	if len(m.From) > 0 {
+		msg += fmt.Sprintf("; missing 'from' component(s): %s", strings.Join(m.From, ", "))
+	}
+	if len(m.To) > 0 {
+		msg += fmt.Sprintf("; missing 'to' component(s): %s", strings.Join(m.To, ", "))
+	}
+	return msg
+}
+
+// FindMissingNudgeConfigReferences returns the missing nudgeConfig references
+// (deduplicated, separately as 'from' and 'to' lists) for a given list of
+// components and nudge relationships
+func FindMissingNudgeConfigReferences(components []applicationapiv1alpha1.Component, nudges []v1beta2.NudgeRelationship) MissingNudgeReferences {
 	existing := make(map[string]struct{}, len(components))
 	for i := range components {
 		existing[components[i].Name] = struct{}{}
 	}
 
-	var missingFrom, missingTo []string
+	var missing MissingNudgeReferences
 	seenFrom, seenTo := map[string]struct{}{}, map[string]struct{}{}
 	for _, n := range nudges {
 		fromComponent, toComponent := n.From.Component, n.To.Component
@@ -58,29 +89,17 @@ func FindMissingNudgeConfigReferences(components []applicationapiv1alpha1.Compon
 		if _, ok := existing[fromComponent]; !ok {
 			if _, dup := seenFrom[fromRef]; !dup {
 				seenFrom[fromRef] = struct{}{}
-				missingFrom = append(missingFrom, fromRef)
+				missing.From = append(missing.From, fromRef)
 			}
 		}
 		if _, ok := existing[toComponent]; !ok {
 			if _, dup := seenTo[toRef]; !dup {
 				seenTo[toRef] = struct{}{}
-				missingTo = append(missingTo, toRef)
+				missing.To = append(missing.To, toRef)
 			}
 		}
 	}
-
-	if len(missingFrom) == 0 && len(missingTo) == 0 {
-		return false, ""
-	}
-
-	msg := fmt.Sprintf("NudgeConfig references non-existent Component(s) in namespace %q", namespace)
-	if len(missingFrom) > 0 {
-		msg += fmt.Sprintf("; missing 'from' component(s): %s", strings.Join(missingFrom, ", "))
-	}
-	if len(missingTo) > 0 {
-		msg += fmt.Sprintf("; missing 'to' component(s): %s", strings.Join(missingTo, ", "))
-	}
-	return true, msg
+	return missing
 }
 
 // ApplyBatchDefaultsSupportedStatusCondition updates status.conditions for spec.batchDefaults.

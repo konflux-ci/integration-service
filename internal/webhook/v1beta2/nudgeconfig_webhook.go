@@ -22,9 +22,9 @@ import (
 	"fmt"
 	"reflect"
 
-	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
 	"github.com/konflux-ci/integration-service/api/konflux/v1beta2"
 	"github.com/konflux-ci/integration-service/helpers"
+	"github.com/konflux-ci/integration-service/loader"
 	"github.com/konflux-ci/integration-service/pkg/dag"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -148,14 +148,20 @@ func (v *NudgeConfigCustomValidator) validateComponentsExist(ctx context.Context
 		return nil
 	}
 
-	componentList := &applicationapiv1alpha1.ComponentList{}
-	if err := v.Client.List(ctx, componentList, client.InNamespace(namespace)); err != nil {
+	// List components from BOTH models (legacy components.appstudio.redhat.com and
+	// new components.konflux-ci.dev) so that NudgeConfig edges referencing new-model
+	// components are not wrongly rejected as non-existent (STONEINTG-1967). The
+	// nudge firing path (buildpipeline adapter) already resolves components from
+	// both groups; the webhook must validate against the same set.
+	components, err := loader.NewLoader().GetAllComponentsInNamespace(ctx, v.Client, namespace)
+	if err != nil {
 		return fmt.Errorf("failed to list Components in namespace %q: %w", namespace, err)
 	}
 
-	hasStaleReferences, msg := helpers.FindMissingNudgeConfigReferences(componentList.Items, nudges, namespace)
+	missing := helpers.FindMissingNudgeConfigReferences(*components, nudges)
 
-	if hasStaleReferences {
+	if missing.Found() {
+		msg := missing.Message(namespace)
 		nudgeconfiglog.V(1).Info(msg)
 		return errors.New(msg)
 	}

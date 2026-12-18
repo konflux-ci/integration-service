@@ -518,6 +518,32 @@ spec:
                   validation of the nudge graph.
                 format: date-time
                 type: string
+              missingReferences:
+                description: |-
+                  MissingReferences lists the spec.nudges references whose Components no longer
+                  exist in the namespace, as structured from/to lists so consumers do not have
+                  to parse the StaleReferences condition message.
+                  Entries are component names, or component/version when the reference is
+                  version-scoped, deduplicated. The field is omitted when there are no stale
+                  references: absence of the field means all references are valid.
+                  Like the StaleReferences condition, it is refreshed by the build pipeline
+                  controller when it reconciles a build PipelineRun in the namespace.
+                properties:
+                  from:
+                    description: From lists the missing 'from' component references.
+                    items:
+                      type: string
+                    maxItems: 4096
+                    type: array
+                    x-kubernetes-list-type: set
+                  to:
+                    description: To lists the missing 'to' component references.
+                    items:
+                      type: string
+                    maxItems: 4096
+                    type: array
+                    x-kubernetes-list-type: set
+                type: object
             type: object
         type: object
         x-kubernetes-validations:

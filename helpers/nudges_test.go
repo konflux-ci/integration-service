@@ -45,9 +45,9 @@ var _ = Describe("Helpers for nudges", func() {
 				{From: v1beta2.ComponentVersion{Component: "comp-a"}, To: v1beta2.ComponentVersion{Component: "comp-b"}},
 			}
 
-			missing, msg := helpers.FindMissingNudgeConfigReferences(components, nudges, namespace)
-			Expect(missing).To(BeFalse())
-			Expect(msg).To(BeEmpty())
+			missing := helpers.FindMissingNudgeConfigReferences(components, nudges)
+			Expect(missing.Found()).To(BeFalse())
+			Expect(missing.Message(namespace)).To(BeEmpty())
 		})
 
 		It("returns false and an empty message when nudges is empty", func() {
@@ -55,15 +55,15 @@ var _ = Describe("Helpers for nudges", func() {
 				newComponent("comp-a"),
 			}
 
-			missing, msg := helpers.FindMissingNudgeConfigReferences(components, nil, namespace)
-			Expect(missing).To(BeFalse())
-			Expect(msg).To(BeEmpty())
+			missing := helpers.FindMissingNudgeConfigReferences(components, nil)
+			Expect(missing.Found()).To(BeFalse())
+			Expect(missing.Message(namespace)).To(BeEmpty())
 		})
 
 		It("returns false and an empty message when both components and nudges are empty", func() {
-			missing, msg := helpers.FindMissingNudgeConfigReferences(nil, nil, namespace)
-			Expect(missing).To(BeFalse())
-			Expect(msg).To(BeEmpty())
+			missing := helpers.FindMissingNudgeConfigReferences(nil, nil)
+			Expect(missing.Found()).To(BeFalse())
+			Expect(missing.Message(namespace)).To(BeEmpty())
 		})
 
 		It("reports missing 'from' component(s)", func() {
@@ -74,8 +74,11 @@ var _ = Describe("Helpers for nudges", func() {
 				{From: v1beta2.ComponentVersion{Component: "comp-a"}, To: v1beta2.ComponentVersion{Component: "comp-b"}},
 			}
 
-			missing, msg := helpers.FindMissingNudgeConfigReferences(components, nudges, namespace)
-			Expect(missing).To(BeTrue())
+			missing := helpers.FindMissingNudgeConfigReferences(components, nudges)
+			Expect(missing.Found()).To(BeTrue())
+			Expect(missing.From).To(Equal([]string{"comp-a"}))
+			Expect(missing.To).To(BeEmpty())
+			msg := missing.Message(namespace)
 			Expect(msg).To(ContainSubstring(`NudgeConfig references non-existent Component(s) in namespace "test-namespace"`))
 			Expect(msg).To(ContainSubstring("missing 'from' component(s): comp-a"))
 			Expect(msg).NotTo(ContainSubstring("missing 'to'"))
@@ -89,8 +92,11 @@ var _ = Describe("Helpers for nudges", func() {
 				{From: v1beta2.ComponentVersion{Component: "comp-a"}, To: v1beta2.ComponentVersion{Component: "comp-b"}},
 			}
 
-			missing, msg := helpers.FindMissingNudgeConfigReferences(components, nudges, namespace)
-			Expect(missing).To(BeTrue())
+			missing := helpers.FindMissingNudgeConfigReferences(components, nudges)
+			Expect(missing.Found()).To(BeTrue())
+			Expect(missing.From).To(BeEmpty())
+			Expect(missing.To).To(Equal([]string{"comp-b"}))
+			msg := missing.Message(namespace)
 			Expect(msg).To(ContainSubstring(`NudgeConfig references non-existent Component(s) in namespace "test-namespace"`))
 			Expect(msg).To(ContainSubstring("missing 'to' component(s): comp-b"))
 			Expect(msg).NotTo(ContainSubstring("missing 'from'"))
@@ -104,8 +110,11 @@ var _ = Describe("Helpers for nudges", func() {
 				{From: v1beta2.ComponentVersion{Component: "missing-from"}, To: v1beta2.ComponentVersion{Component: "missing-to"}},
 			}
 
-			missing, msg := helpers.FindMissingNudgeConfigReferences(components, nudges, namespace)
-			Expect(missing).To(BeTrue())
+			missing := helpers.FindMissingNudgeConfigReferences(components, nudges)
+			Expect(missing.Found()).To(BeTrue())
+			Expect(missing.From).To(Equal([]string{"missing-from"}))
+			Expect(missing.To).To(Equal([]string{"missing-to"}))
+			msg := missing.Message(namespace)
 			Expect(msg).To(ContainSubstring("missing 'from' component(s): missing-from"))
 			Expect(msg).To(ContainSubstring("missing 'to' component(s): missing-to"))
 		})
@@ -118,8 +127,11 @@ var _ = Describe("Helpers for nudges", func() {
 				{From: v1beta2.ComponentVersion{Component: "ghost-d"}, To: v1beta2.ComponentVersion{Component: "ghost-b"}},
 			}
 
-			missing, msg := helpers.FindMissingNudgeConfigReferences(components, nudges, namespace)
-			Expect(missing).To(BeTrue())
+			missing := helpers.FindMissingNudgeConfigReferences(components, nudges)
+			Expect(missing.Found()).To(BeTrue())
+			Expect(missing.From).To(Equal([]string{"ghost-a", "ghost-d"}))
+			Expect(missing.To).To(Equal([]string{"ghost-b", "ghost-c"}))
+			msg := missing.Message(namespace)
 			Expect(msg).To(ContainSubstring("missing 'from' component(s): ghost-a, ghost-d"))
 			Expect(msg).To(ContainSubstring("missing 'to' component(s): ghost-b, ghost-c"))
 		})
@@ -129,11 +141,28 @@ var _ = Describe("Helpers for nudges", func() {
 				{From: v1beta2.ComponentVersion{Component: "comp-a"}, To: v1beta2.ComponentVersion{Component: "comp-b"}},
 			}
 
-			missing, msg := helpers.FindMissingNudgeConfigReferences(nil, nudges, namespace)
-			Expect(missing).To(BeTrue())
+			missing := helpers.FindMissingNudgeConfigReferences(nil, nudges)
+			Expect(missing.Found()).To(BeTrue())
+			msg := missing.Message(namespace)
 			Expect(msg).To(Equal(
 				`NudgeConfig references non-existent Component(s) in namespace "test-namespace"; missing 'from' component(s): comp-a; missing 'to' component(s): comp-b`,
 			))
+		})
+
+		It("reports version-scoped references as component/version", func() {
+			components := []applicationapiv1alpha1.Component{
+				newComponent("comp-a"),
+			}
+			nudges := []v1beta2.NudgeRelationship{
+				{From: v1beta2.ComponentVersion{Component: "comp-a"}, To: v1beta2.ComponentVersion{Component: "comp-b", Version: "1.2"}},
+				{From: v1beta2.ComponentVersion{Component: "comp-c", Version: "main"}, To: v1beta2.ComponentVersion{Component: "comp-b", Version: "1.2"}},
+			}
+
+			missing := helpers.FindMissingNudgeConfigReferences(components, nudges)
+			Expect(missing.Found()).To(BeTrue())
+			Expect(missing.From).To(Equal([]string{"comp-c/main"}))
+			Expect(missing.To).To(Equal([]string{"comp-b/1.2"}))
+			Expect(missing.Message(namespace)).To(ContainSubstring("missing 'to' component(s): comp-b/1.2"))
 		})
 	})
 

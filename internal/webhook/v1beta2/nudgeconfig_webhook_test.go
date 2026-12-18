@@ -19,6 +19,7 @@ package v1beta2
 import (
 	"time"
 
+	konfluxv1alpha1 "github.com/konflux-ci/application-api/api/konflux/v1alpha1"
 	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
 	konfluxv1beta2 "github.com/konflux-ci/integration-service/api/konflux/v1beta2"
 	"github.com/konflux-ci/integration-service/helpers"
@@ -26,6 +27,8 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	apimachineryruntime "k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func newComponent(name, namespace string) *applicationapiv1alpha1.Component {
@@ -38,6 +41,17 @@ func newComponent(name, namespace string) *applicationapiv1alpha1.Component {
 				ComponentSourceUnion: applicationapiv1alpha1.ComponentSourceUnion{
 					GitSource: &applicationapiv1alpha1.GitSource{URL: "https://example.com/repo"},
 				},
+			},
+		},
+	}
+}
+
+func newKonfluxComponent(name, namespace string) *konfluxv1alpha1.Component {
+	return &konfluxv1alpha1.Component{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Spec: konfluxv1alpha1.ComponentSpec{
+			Source: konfluxv1alpha1.ComponentSource{
+				GitURL: "https://example.com/repo",
 			},
 		},
 	}
@@ -317,6 +331,58 @@ var _ = Describe("NudgeConfig webhook - component existence", func() {
 			Expect(err.Error()).To(ContainSubstring("ghost-b"))
 			Expect(err.Error()).To(ContainSubstring("ghost-c"))
 			Expect(err.Error()).To(ContainSubstring("ghost-d"))
+		})
+
+		It("accepts edges referencing new-model (konflux-ci.dev) Components [STONEINTG-1967]", func() {
+			Expect(k8sClient.Create(ctx, newKonfluxComponent("new-comp-a", ns.Name))).To(Succeed())
+			Expect(k8sClient.Create(ctx, newKonfluxComponent("new-comp-b", ns.Name))).To(Succeed())
+			nc := newNudgeConfig(ns.Name, []konfluxv1beta2.NudgeRelationship{
+				{From: konfluxv1beta2.ComponentVersion{Component: "new-comp-a"}, To: konfluxv1beta2.ComponentVersion{Component: "new-comp-b"}},
+			})
+
+			_, err := validator.ValidateCreate(ctx, nc)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("accepts edges mixing legacy and new-model Components [STONEINTG-1967]", func() {
+			Expect(k8sClient.Create(ctx, newComponent("old-comp-a", ns.Name))).To(Succeed())
+			Expect(k8sClient.Create(ctx, newComponent("old-comp-b", ns.Name))).To(Succeed())
+			Expect(k8sClient.Create(ctx, newKonfluxComponent("new-comp", ns.Name))).To(Succeed())
+			nc := newNudgeConfig(ns.Name, []konfluxv1beta2.NudgeRelationship{
+				{From: konfluxv1beta2.ComponentVersion{Component: "old-comp-a"}, To: konfluxv1beta2.ComponentVersion{Component: "new-comp"}},
+				{From: konfluxv1beta2.ComponentVersion{Component: "new-comp"}, To: konfluxv1beta2.ComponentVersion{Component: "old-comp-b"}},
+			})
+
+			_, err := validator.ValidateCreate(ctx, nc)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("rejects edges referencing non-existent components when only new-model Components exist [STONEINTG-1967]", func() {
+			Expect(k8sClient.Create(ctx, newKonfluxComponent("new-comp", ns.Name))).To(Succeed())
+			nc := newNudgeConfig(ns.Name, []konfluxv1beta2.NudgeRelationship{
+				{From: konfluxv1beta2.ComponentVersion{Component: "missing-comp"}, To: konfluxv1beta2.ComponentVersion{Component: "new-comp"}},
+			})
+
+			_, err := validator.ValidateCreate(ctx, nc)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("missing-comp"))
+			Expect(err.Error()).To(ContainSubstring("missing 'from' component(s)"))
+		})
+
+		It("returns an error when listing Components fails [STONEINTG-1967]", func() {
+			// A client with an empty scheme cannot list Components, so the
+			// webhook's component lookup fails and must surface the error.
+			badClient, err := client.New(cfg, client.Options{Scheme: apimachineryruntime.NewScheme()})
+			Expect(err).NotTo(HaveOccurred())
+			badValidator := &NudgeConfigCustomValidator{Client: badClient}
+
+			nc := newNudgeConfig(ns.Name, []konfluxv1beta2.NudgeRelationship{
+				{From: konfluxv1beta2.ComponentVersion{Component: "comp-a"}, To: konfluxv1beta2.ComponentVersion{Component: "comp-b"}},
+			})
+
+			_, err = badValidator.ValidateCreate(ctx, nc)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("failed to list Components"))
 		})
 
 		It("succeeds with empty nudges [E3]", func() {
