@@ -17,6 +17,7 @@ limitations under the License.
 package v1beta2
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -26,9 +27,12 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/api/errors"
-	types "k8s.io/apimachinery/pkg/types"
-
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	types "k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 var _ = Describe("IntegrationTestScenario webhook", Ordered, func() {
@@ -205,6 +209,39 @@ var _ = Describe("IntegrationTestScenario webhook", Ordered, func() {
 		}, time.Second*10).Should(Succeed())
 	})
 
+	It("defaults a konflux-ci.dev IntegrationTestScenario and sets the application owner", func() {
+		konfluxScenario := &konfluxv1beta2.IntegrationTestScenario{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "konflux-integrationtestscenario",
+				Namespace: "default",
+			},
+			Spec: konfluxv1beta2.IntegrationTestScenarioSpec{
+				Application: hasApp.Name,
+				ResolverRef: konfluxv1beta2.ResolverRef{
+					Resolver: "git",
+					Params: []konfluxv1beta2.ResolverParameter{
+						{Name: "url", Value: "https://github.com/redhat-appstudio/integration-examples.git"},
+						{Name: "revision", Value: "main"},
+						{Name: "pathInRepo", Value: "pipeline/helloworld.yaml"},
+					},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, konfluxScenario)).To(Succeed())
+		DeferCleanup(func() {
+			Expect(k8sClient.Delete(ctx, konfluxScenario)).To(Succeed())
+		})
+
+		Eventually(func(g Gomega) {
+			applied := &konfluxv1beta2.IntegrationTestScenario{}
+			g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: konfluxScenario.Name, Namespace: "default"}, applied)).To(Succeed())
+			g.Expect(applied.Spec.ResolverRef.ResourceKind).To(Equal("pipeline"))
+			g.Expect(applied.OwnerReferences).To(HaveLen(1))
+			g.Expect(applied.OwnerReferences[0].Kind).To(Equal("Application"))
+			g.Expect(applied.OwnerReferences[0].Name).To(Equal(hasApp.Name))
+		}, time.Second*10).Should(Succeed())
+	})
+
 	It("should not set the value of 'Spec.ResolverRef.ResourceKind' if it is already set", func() {
 		integrationTestScenario.Spec.ResolverRef.ResourceKind = "pipelinerun"
 		Expect(k8sClient.Create(ctx, integrationTestScenario)).Should(Succeed())
@@ -370,7 +407,7 @@ var _ = Describe("IntegrationTestScenario webhook", Ordered, func() {
 				ComponentGroup: "test-cg",
 			},
 		}
-		err := validateOwnerField(scenario)
+		err := validateOwnerField(&scenario.Spec)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("exactly one of 'application' or 'componentGroup' must be specified, not both"))
 	})
@@ -379,7 +416,7 @@ var _ = Describe("IntegrationTestScenario webhook", Ordered, func() {
 		scenario := &v1beta2.IntegrationTestScenario{
 			Spec: v1beta2.IntegrationTestScenarioSpec{},
 		}
-		err := validateOwnerField(scenario)
+		err := validateOwnerField(&scenario.Spec)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("exactly one of 'application' or 'componentGroup' must be specified"))
 	})
@@ -390,7 +427,7 @@ var _ = Describe("IntegrationTestScenario webhook", Ordered, func() {
 				Application: "test-app",
 			},
 		}
-		err := validateOwnerField(scenario)
+		err := validateOwnerField(&scenario.Spec)
 		Expect(err).NotTo(HaveOccurred())
 	})
 
@@ -400,33 +437,33 @@ var _ = Describe("IntegrationTestScenario webhook", Ordered, func() {
 				ComponentGroup: "test-cg",
 			},
 		}
-		err := validateOwnerField(scenario)
+		err := validateOwnerField(&scenario.Spec)
 		Expect(err).NotTo(HaveOccurred())
 	})
 
 	Context("validation helpers", func() {
 		It("should validate IntegrationTestScenario names", func() {
 			scenario := validIntegrationTestScenarioForValidation()
-			Expect(validateScenarioName(scenario)).To(Succeed())
+			Expect(validateScenarioName(scenario.Name)).To(Succeed())
 
 			scenario.Name = "Invalid_Name"
-			Expect(validateScenarioName(scenario)).NotTo(Succeed())
+			Expect(validateScenarioName(scenario.Name)).NotTo(Succeed())
 		})
 
 		It("should reject user supplied SNAPSHOT params", func() {
 			scenario := validIntegrationTestScenarioForValidation()
-			Expect(validateNoUserSuppliedSnapshotParam(scenario)).To(Succeed())
+			Expect(validateNoUserSuppliedSnapshotParam(&scenario.Spec)).To(Succeed())
 
 			scenario.Spec.Params = append(scenario.Spec.Params, v1beta2.PipelineParameter{Name: "SNAPSHOT"})
-			Expect(validateNoUserSuppliedSnapshotParam(scenario)).NotTo(Succeed())
+			Expect(validateNoUserSuppliedSnapshotParam(&scenario.Spec)).NotTo(Succeed())
 		})
 
 		It("should validate git resolver url params", func() {
 			scenario := validIntegrationTestScenarioForValidation()
-			Expect(validateGitResolverParams(scenario)).To(Succeed())
+			Expect(validateGitResolverParams(&scenario.Spec)).To(Succeed())
 
 			scenario.Spec.ResolverRef.Params = []v1beta2.ResolverParameter{{Name: "url", Value: "http://github.com/konflux-ci/integration-service"}}
-			Expect(validateGitResolverParams(scenario)).NotTo(Succeed())
+			Expect(validateGitResolverParams(&scenario.Spec)).NotTo(Succeed())
 		})
 
 		It("should validate git resolver repo/org params", func() {
@@ -437,10 +474,10 @@ var _ = Describe("IntegrationTestScenario webhook", Ordered, func() {
 				{Name: "serverURL", Value: "https://github.com"},
 				{Name: "token", Value: "github-token"},
 			}
-			Expect(validateGitResolverParams(scenario)).To(Succeed())
+			Expect(validateGitResolverParams(&scenario.Spec)).To(Succeed())
 
 			scenario.Spec.ResolverRef.Params = []v1beta2.ResolverParameter{{Name: "repo", Value: "integration-service"}}
-			Expect(validateGitResolverParams(scenario)).NotTo(Succeed())
+			Expect(validateGitResolverParams(&scenario.Spec)).NotTo(Succeed())
 		})
 
 		It("should reject conflicting git resolver params", func() {
@@ -450,7 +487,7 @@ var _ = Describe("IntegrationTestScenario webhook", Ordered, func() {
 				v1beta2.ResolverParameter{Name: "org", Value: "konflux-ci"},
 			)
 
-			Expect(validateGitResolverParams(scenario)).NotTo(Succeed())
+			Expect(validateGitResolverParams(&scenario.Spec)).NotTo(Succeed())
 		})
 
 		It("should reject invalid git resolver serverURL and token params", func() {
@@ -460,10 +497,10 @@ var _ = Describe("IntegrationTestScenario webhook", Ordered, func() {
 				{Name: "org", Value: "konflux-ci"},
 				{Name: "serverURL", Value: "http://github.com"},
 			}
-			Expect(validateGitResolverParams(scenario)).NotTo(Succeed())
+			Expect(validateGitResolverParams(&scenario.Spec)).NotTo(Succeed())
 
 			scenario.Spec.ResolverRef.Params = append(scenario.Spec.ResolverRef.Params[:2], v1beta2.ResolverParameter{Name: "token", Value: "Invalid_Token"})
-			Expect(validateGitResolverParams(scenario)).NotTo(Succeed())
+			Expect(validateGitResolverParams(&scenario.Spec)).NotTo(Succeed())
 		})
 
 		It("should reject leading or trailing whitespace in git resolver params", func() {
@@ -472,7 +509,7 @@ var _ = Describe("IntegrationTestScenario webhook", Ordered, func() {
 				v1beta2.ResolverParameter{Name: "revision", Value: " main"},
 			)
 
-			Expect(validateGitResolverParams(scenario)).NotTo(Succeed())
+			Expect(validateGitResolverParams(&scenario.Spec)).NotTo(Succeed())
 			Expect(validateUrl("url", " https://github.com/konflux-ci/integration-service ")).NotTo(Succeed())
 		})
 
@@ -481,7 +518,7 @@ var _ = Describe("IntegrationTestScenario webhook", Ordered, func() {
 			scenario.Spec.ResolverRef.Resolver = "bundles"
 			scenario.Spec.ResolverRef.Params = []v1beta2.ResolverParameter{{Name: "url", Value: "http://example.com"}}
 
-			Expect(validateGitResolverParams(scenario)).To(Succeed())
+			Expect(validateGitResolverParams(&scenario.Spec)).To(Succeed())
 		})
 
 		It("should call validation helpers from ValidateCreate", func() {
@@ -697,7 +734,171 @@ var _ = Describe("IntegrationTestScenario webhook", Ordered, func() {
 
 		Expect(k8sClient.Delete(ctx, immediateScenario)).Should(Succeed())
 	})
+
+	Context("konflux-ci.dev admission handlers", func() {
+		It("validates create, update, and delete", func() {
+			validator := &KonfluxIntegrationTestScenarioCustomValidator{}
+			scenario := validKonfluxIntegrationTestScenario()
+
+			warnings, err := validator.ValidateCreate(ctx, scenario)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(warnings).To(BeEmpty())
+
+			scenario = validKonfluxIntegrationTestScenario()
+			scenario.OwnerReferences = nil
+			_, err = validator.ValidateCreate(ctx, scenario)
+			Expect(err).To(MatchError(ContainSubstring("owner reference not set")))
+
+			_, err = validator.ValidateCreate(ctx, &konfluxv1beta2.ComponentGroup{})
+			Expect(err).To(MatchError(ContainSubstring("expected a IntegrationTestScenario")))
+
+			updated := validKonfluxIntegrationTestScenario()
+			warnings, err = validator.ValidateUpdate(ctx, scenario, updated)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(warnings).To(BeEmpty())
+
+			updated = validKonfluxIntegrationTestScenario()
+			updated.Spec.Params = append(updated.Spec.Params, konfluxv1beta2.PipelineParameter{Name: "SNAPSHOT"})
+			_, err = validator.ValidateUpdate(ctx, scenario, updated)
+			Expect(err).To(HaveOccurred())
+
+			_, err = validator.ValidateUpdate(ctx, scenario, &konfluxv1beta2.ComponentGroup{})
+			Expect(err).To(MatchError(ContainSubstring("expected a IntegrationTestScenario")))
+
+			warnings, err = validator.ValidateDelete(ctx, validKonfluxIntegrationTestScenario())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(warnings).To(BeEmpty())
+		})
+
+		It("defaults a scenario that already has an owner and rejects the other cases", func() {
+			defaulter := &KonfluxIntegrationTestScenarioCustomDefaulter{DefaultResolverRefResourceKind: "pipeline"}
+			scenario := validKonfluxIntegrationTestScenario()
+			Expect(defaulter.Default(ctx, scenario)).To(Succeed())
+			Expect(scenario.Spec.ResolverRef.ResourceKind).To(Equal("pipeline"))
+
+			scenario = validKonfluxIntegrationTestScenario()
+			scenario.Spec.ResolverRef.ResourceKind = "pipelinerun"
+			Expect(defaulter.Default(ctx, scenario)).To(Succeed())
+			Expect(scenario.Spec.ResolverRef.ResourceKind).To(Equal("pipelinerun"))
+
+			Expect(defaulter.Default(ctx, &konfluxv1beta2.ComponentGroup{})).To(MatchError(ContainSubstring("expected an IntegrationTestScenario")))
+
+			scenario = validKonfluxIntegrationTestScenario()
+			scenario.OwnerReferences = nil
+			scenario.Spec.Application = ""
+			scenario.Spec.ComponentGroup = ""
+			Expect(defaulter.Default(ctx, scenario)).To(MatchError(ContainSubstring("must specify either application or componentGroup")))
+		})
+	})
+
+	Context("owner reference defaulting", func() {
+		It("sets the application owner and reports lookup failures", func() {
+			scenario := ownerlessScenario("application-sample", "")
+			app := &applicationapiv1alpha1.Application{ObjectMeta: metav1.ObjectMeta{
+				Name: "application-sample", Namespace: "default", UID: "app-uid",
+			}}
+			Expect(addOwnerReference(scenario, &scenario.Spec, ownerReferenceReader(app))).To(Succeed())
+			Expect(scenario.OwnerReferences).To(HaveLen(1))
+			Expect(scenario.OwnerReferences[0].Kind).To(Equal("Application"))
+			Expect(scenario.OwnerReferences[0].UID).To(Equal(types.UID("app-uid")))
+
+			missing := ownerlessScenario("missing-app", "")
+			Expect(addOwnerReference(missing, &missing.Spec, ownerReferenceReader())).To(
+				MatchError(ContainSubstring("could not find application 'missing-app'")))
+
+			broken := ownerlessScenario("application-sample", "")
+			Expect(addOwnerReference(broken, &broken.Spec, ownerReferenceErrorReader(fmt.Errorf("application lookup failed")))).To(
+				MatchError(ContainSubstring("application lookup failed")))
+		})
+
+		It("sets the component group owner and reports lookup failures", func() {
+			scenario := ownerlessScenario("", "group-sample")
+			group := &konfluxv1beta2.ComponentGroup{ObjectMeta: metav1.ObjectMeta{
+				Name: "group-sample", Namespace: "default", UID: "group-uid",
+			}}
+			Expect(addOwnerReference(scenario, &scenario.Spec, ownerReferenceReader(group))).To(Succeed())
+			Expect(scenario.OwnerReferences).To(HaveLen(1))
+			Expect(scenario.OwnerReferences[0].Kind).To(Equal("ComponentGroup"))
+			Expect(scenario.OwnerReferences[0].UID).To(Equal(types.UID("group-uid")))
+
+			missing := ownerlessScenario("", "missing-group")
+			Expect(addOwnerReference(missing, &missing.Spec, ownerReferenceReader())).To(
+				MatchError(ContainSubstring("could not find componentGroup 'missing-group'")))
+
+			broken := ownerlessScenario("", "group-sample")
+			Expect(addOwnerReference(broken, &broken.Spec, ownerReferenceErrorReader(fmt.Errorf("component group lookup failed")))).To(
+				MatchError(ContainSubstring("component group lookup failed")))
+		})
+
+		It("leaves a scenario unchanged when it already has an owner or is deleting", func() {
+			scenario := validKonfluxIntegrationTestScenario()
+			Expect(addOwnerReference(scenario, &scenario.Spec, nil)).To(Succeed())
+			Expect(scenario.OwnerReferences).To(HaveLen(1))
+
+			deleting := ownerlessScenario("application-sample", "")
+			now := metav1.Now()
+			deleting.DeletionTimestamp = &now
+			Expect(addOwnerReference(deleting, &deleting.Spec, nil)).To(Succeed())
+			Expect(deleting.OwnerReferences).To(BeEmpty())
+		})
+	})
 })
+
+func validKonfluxIntegrationTestScenario() *konfluxv1beta2.IntegrationTestScenario {
+	return &konfluxv1beta2.IntegrationTestScenario{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "konflux-integrationtestscenario",
+			Namespace: "default",
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: "appstudio.redhat.com/v1alpha1",
+					Kind:       "Application",
+					Name:       "application-sample",
+					UID:        types.UID("application-sample-uid"),
+				},
+			},
+		},
+		Spec: konfluxv1beta2.IntegrationTestScenarioSpec{
+			Application: "application-sample",
+			ResolverRef: konfluxv1beta2.ResolverRef{
+				Resolver: "git",
+				Params: []konfluxv1beta2.ResolverParameter{
+					{Name: "url", Value: "https://github.com/konflux-ci/integration-service"},
+					{Name: "revision", Value: "main"},
+					{Name: "pathInRepo", Value: "pipelines/integration.yaml"},
+				},
+			},
+		},
+	}
+}
+
+func ownerlessScenario(application, componentGroup string) *konfluxv1beta2.IntegrationTestScenario {
+	return &konfluxv1beta2.IntegrationTestScenario{
+		ObjectMeta: metav1.ObjectMeta{Name: "ownerless-scenario", Namespace: "default"},
+		Spec: konfluxv1beta2.IntegrationTestScenarioSpec{
+			Application:    application,
+			ComponentGroup: componentGroup,
+		},
+	}
+}
+
+func ownerReferenceReader(objs ...client.Object) client.Reader {
+	scheme := runtime.NewScheme()
+	Expect(applicationapiv1alpha1.AddToScheme(scheme)).To(Succeed())
+	Expect(konfluxv1beta2.AddToScheme(scheme)).To(Succeed())
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
+}
+
+func ownerReferenceErrorReader(err error) client.Reader {
+	scheme := runtime.NewScheme()
+	Expect(applicationapiv1alpha1.AddToScheme(scheme)).To(Succeed())
+	Expect(konfluxv1beta2.AddToScheme(scheme)).To(Succeed())
+	return fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return err
+		},
+	}).Build()
+}
 
 func validIntegrationTestScenarioForValidation() *v1beta2.IntegrationTestScenario {
 	return &v1beta2.IntegrationTestScenario{

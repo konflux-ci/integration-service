@@ -15,12 +15,14 @@ metadata:
 rules:
 - apiGroups:
   - appstudio.redhat.com
+  - konflux-ci.dev
   resources:
   - integrationtestscenarios
   verbs:
   - '*'
 - apiGroups:
   - appstudio.redhat.com
+  - konflux-ci.dev
   resources:
   - integrationtestscenarios/status
   verbs:

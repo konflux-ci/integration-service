@@ -31,6 +31,27 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
+      path: /mutate-konflux-ci-dev-v1beta2-integrationtestscenario
+  failurePolicy: Ignore
+  name: dkonfluxintegrationtestscenario.kb.io
+  rules:
+  - apiGroups:
+    - konflux-ci.dev
+    apiVersions:
+    - v1beta2
+    operations:
+    - CREATE
+    - UPDATE
+    - DELETE
+    resources:
+    - integrationtestscenarios
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
       path: /mutate-appstudio-redhat-com-v1alpha1-snapshot
   failurePolicy: Ignore
   name: vsnapshot.kb.io
@@ -83,6 +104,27 @@ webhooks:
   rules:
   - apiGroups:
     - appstudio.redhat.com
+    apiVersions:
+    - v1beta2
+    operations:
+    - CREATE
+    - UPDATE
+    - DELETE
+    resources:
+    - integrationtestscenarios
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
+      path: /validate-konflux-ci-dev-v1beta2-integrationtestscenario
+  failurePolicy: Fail
+  name: vkonfluxintegrationtestscenario.kb.io
+  rules:
+  - apiGroups:
+    - konflux-ci.dev
     apiVersions:
     - v1beta2
     operations:

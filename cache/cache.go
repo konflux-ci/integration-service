@@ -21,6 +21,7 @@ import (
 	"context"
 
 	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
+	konfluxv1beta2 "github.com/konflux-ci/integration-service/api/konflux/v1beta2"
 	"github.com/konflux-ci/integration-service/api/v1beta2"
 
 	releasev1alpha1 "github.com/konflux-ci/release-service/api/v1alpha1"
@@ -81,21 +82,37 @@ func SetupSnapshotCache(mgr ctrl.Manager) error {
 
 // SetupIntegrationTestScenarioCache adds a new index field to be able to search IntegrationTestScenarios by ComponentGroup.
 func SetupIntegrationTestScenarioCache(mgr ctrl.Manager) error {
-	integrationTestScenariosIndexFunc := func(obj client.Object) []string {
-		return []string{obj.(*v1beta2.IntegrationTestScenario).Spec.ComponentGroup}
+	if err := mgr.GetCache().IndexField(context.Background(), &v1beta2.IntegrationTestScenario{},
+		"spec.componentGroup", integrationTestScenarioComponentGroup); err != nil {
+		return err
 	}
+	return mgr.GetCache().IndexField(context.Background(), &konfluxv1beta2.IntegrationTestScenario{},
+		"spec.componentGroup", konfluxIntegrationTestScenarioComponentGroup)
+}
 
-	return mgr.GetCache().IndexField(context.Background(), &v1beta2.IntegrationTestScenario{},
-		"spec.componentGroup", integrationTestScenariosIndexFunc)
+func integrationTestScenarioComponentGroup(obj client.Object) []string {
+	return []string{obj.(*v1beta2.IntegrationTestScenario).Spec.ComponentGroup}
+}
+
+func konfluxIntegrationTestScenarioComponentGroup(obj client.Object) []string {
+	return []string{obj.(*konfluxv1beta2.IntegrationTestScenario).Spec.ComponentGroup}
 }
 
 // TODO: remove when we remove old application-specific code
 // SetupIntegrationTestScenarioCacheApplication adds a new index field to be able to search IntegrationTestScenarios by Application
 func SetupIntegrationTestScenarioCacheApplication(mgr ctrl.Manager) error {
-	integrationTestScenariosIndexFunc := func(obj client.Object) []string {
-		return []string{obj.(*v1beta2.IntegrationTestScenario).Spec.Application}
+	if err := mgr.GetCache().IndexField(context.Background(), &v1beta2.IntegrationTestScenario{},
+		"spec.application", integrationTestScenarioApplication); err != nil {
+		return err
 	}
+	return mgr.GetCache().IndexField(context.Background(), &konfluxv1beta2.IntegrationTestScenario{},
+		"spec.application", konfluxIntegrationTestScenarioApplication)
+}
 
-	return mgr.GetCache().IndexField(context.Background(), &v1beta2.IntegrationTestScenario{},
-		"spec.application", integrationTestScenariosIndexFunc)
+func integrationTestScenarioApplication(obj client.Object) []string {
+	return []string{obj.(*v1beta2.IntegrationTestScenario).Spec.Application}
+}
+
+func konfluxIntegrationTestScenarioApplication(obj client.Object) []string {
+	return []string{obj.(*konfluxv1beta2.IntegrationTestScenario).Spec.Application}
 }

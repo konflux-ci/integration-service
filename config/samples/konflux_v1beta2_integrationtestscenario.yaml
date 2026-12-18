@@ -1,0 +1,27 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: integration-sample-konflux
+---
+apiVersion: konflux-ci.dev/v1beta2
+kind: IntegrationTestScenario
+metadata:
+  labels:
+    app.kubernetes.io/name: integrationtestscenario-konflux
+    app.kubernetes.io/instance: integrationtestscenario-sample-konflux
+    app.kubernetes.io/part-of: integration-service
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/created-by: integration-service
+  name: integrationtestscenario-sample-konflux
+  namespace: integration-sample-konflux
+spec:
+  application: sample-application
+  resolverRef:
+    resolver: git
+    params:
+    - name: url
+      value: https://github.com/redhat-appstudio/integration-examples
+    - name: revision
+      value: main
+    - name: pathInRepo
+      value: pipelines/integration_pipeline_pass.yaml
