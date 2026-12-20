@@ -19,6 +19,7 @@ package nudging_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 
 	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
@@ -33,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 // nudgeTestScheme builds a runtime.Scheme containing the types needed by the
@@ -1139,6 +1141,63 @@ var _ = Describe("Nudge Pipeline", func() {
 				}
 				Expect(foundCACM).To(BeTrue(), "expected CA ConfigMap to be created in test-ns")
 			})
+
+			It("mounts the tenant trusted-ca ConfigMap directly and creates no CA copy", func() {
+				c := fake.NewClientBuilder().WithScheme(nudgeTestScheme()).WithObjects(
+					&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "appstudio-pipeline", Namespace: "test-ns"}},
+					tenantCAConfigMap("tenant-bundle"),
+					&corev1.ConfigMap{
+						ObjectMeta: metav1.ObjectMeta{Name: "operator-ca", Namespace: "integration-service",
+							Labels: map[string]string{tektonconsts.CaConfigMapLabel: "true"}},
+						Data: map[string]string{tektonconsts.CaConfigMapKey: "operator-bundle"},
+					},
+				).Build()
+
+				Expect(nudging.CreateNudgePipelineRun(testCtx, c, nudgingPLR, targets, buildResult, false)).To(Succeed())
+
+				plrList := &tektonv1.PipelineRunList{}
+				Expect(c.List(testCtx, plrList, client.InNamespace("test-ns"))).To(Succeed())
+				Expect(plrList.Items).To(HaveLen(1))
+				Expect(caVolumeSource(&plrList.Items[0])).To(Equal(tektonconsts.TenantCaConfigMapName))
+
+				cms := &corev1.ConfigMapList{}
+				Expect(c.List(testCtx, cms, client.InNamespace("test-ns"))).To(Succeed())
+				// trusted-ca + the renovate config, and no renovate-ca- copy
+				Expect(cms.Items).To(HaveLen(2))
+				for _, cm := range cms.Items {
+					Expect(cm.Name).NotTo(HavePrefix("renovate-ca-"))
+				}
+			})
+
+			It("falls back to the operator CA copy when trusted-ca has no bundle", func() {
+				c := fake.NewClientBuilder().WithScheme(nudgeTestScheme()).WithObjects(
+					&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "appstudio-pipeline", Namespace: "test-ns"}},
+					tenantCAConfigMap(""),
+					&corev1.ConfigMap{
+						ObjectMeta: metav1.ObjectMeta{Name: "operator-ca", Namespace: "integration-service",
+							Labels: map[string]string{tektonconsts.CaConfigMapLabel: "true"}},
+						Data: map[string]string{tektonconsts.CaConfigMapKey: "operator-bundle"},
+					},
+				).Build()
+
+				Expect(nudging.CreateNudgePipelineRun(testCtx, c, nudgingPLR, targets, buildResult, false)).To(Succeed())
+
+				plrList := &tektonv1.PipelineRunList{}
+				Expect(c.List(testCtx, plrList, client.InNamespace("test-ns"))).To(Succeed())
+				Expect(caVolumeSource(&plrList.Items[0])).To(HavePrefix("renovate-ca-"))
+			})
+
+			It("mounts no CA volume when neither source exists", func() {
+				c := fake.NewClientBuilder().WithScheme(nudgeTestScheme()).WithObjects(
+					&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "appstudio-pipeline", Namespace: "test-ns"}},
+				).Build()
+
+				Expect(nudging.CreateNudgePipelineRun(testCtx, c, nudgingPLR, targets, buildResult, false)).To(Succeed())
+
+				plrList := &tektonv1.PipelineRunList{}
+				Expect(c.List(testCtx, plrList, client.InNamespace("test-ns"))).To(Succeed())
+				Expect(caVolumeSource(&plrList.Items[0])).To(BeEmpty())
+			})
 		})
 	})
 
@@ -1300,6 +1359,27 @@ var _ = Describe("Nudge Pipeline", func() {
 			cmList := &corev1.ConfigMapList{}
 			Expect(caClient.List(testCtx, cmList, client.InNamespace("test-ns"))).To(Succeed())
 			Expect(cmList.Items).To(HaveLen(2))
+		})
+
+		It("mounts the tenant trusted-ca ConfigMap directly and creates no CA copy", func() {
+			c := fake.NewClientBuilder().WithScheme(nudgeTestScheme()).WithObjects(
+				&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "appstudio-pipeline", Namespace: "test-ns"}},
+				tenantCAConfigMap("tenant-bundle"),
+			).Build()
+
+			name, err := nudging.CreateBatchedNudgePipelineRun(testCtx, c, referencePLR, target, entries, "tenant-ca-batch", 0)
+			Expect(err).NotTo(HaveOccurred())
+
+			plr := &tektonv1.PipelineRun{}
+			Expect(c.Get(testCtx, types.NamespacedName{Name: name, Namespace: "test-ns"}, plr)).To(Succeed())
+			Expect(caVolumeSource(plr)).To(Equal(tektonconsts.TenantCaConfigMapName))
+
+			cms := &corev1.ConfigMapList{}
+			Expect(c.List(testCtx, cms, client.InNamespace("test-ns"))).To(Succeed())
+			Expect(cms.Items).To(HaveLen(2))
+			for _, cm := range cms.Items {
+				Expect(cm.Name).NotTo(HavePrefix("renovate-ca-"))
+			}
 		})
 
 		It("is idempotent when called twice with the same batch ID", func() {
@@ -1698,5 +1778,89 @@ var _ = Describe("Nudge Pipeline", func() {
 			Expect(fromUID).To(Equal(batched))
 			Expect(immediate).NotTo(Equal(batched))
 		})
+	})
+})
+
+// caVolumeSource returns the ConfigMap name the CA volume of the PipelineRun mounts, or "".
+func caVolumeSource(plr *tektonv1.PipelineRun) string {
+	for _, v := range plr.Spec.PipelineSpec.Tasks[0].TaskSpec.Volumes {
+		if v.Name == tektonconsts.CaVolumeMountName && v.ConfigMap != nil {
+			return v.ConfigMap.Name
+		}
+	}
+	return ""
+}
+
+func tenantCAConfigMap(data string) *corev1.ConfigMap {
+	return &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: tektonconsts.TenantCaConfigMapName, Namespace: "test-ns"},
+		Data:       map[string]string{tektonconsts.CaConfigMapKey: data},
+	}
+}
+
+var _ = Describe("nudge CA bundle resolution errors", func() {
+	var (
+		sa            *corev1.ServiceAccount
+		nudgingPLR    *tektonv1.PipelineRun
+		targets       []nudging.NudgeTarget
+		buildResult   *nudging.NudgeBuildResult
+		batchTarget   nudging.NudgeTarget
+		batchEntries  []nudging.BatchedRenovateEntry
+		failTenantGet = interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.ConfigMap); ok && key.Name == tektonconsts.TenantCaConfigMapName {
+					return errors.New("injected CA get failure")
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}
+		failCAList = interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*corev1.ConfigMapList); ok {
+					return errors.New("injected CA list failure")
+				}
+				return c.List(ctx, list, opts...)
+			},
+		}
+	)
+
+	BeforeEach(func() {
+		sa = &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "appstudio-pipeline", Namespace: "test-ns"}}
+		nudgingPLR = &tektonv1.PipelineRun{ObjectMeta: metav1.ObjectMeta{Name: "build-plr", Namespace: "test-ns", UID: "uid-1"}}
+		targets = []nudging.NudgeTarget{{ComponentName: "comp", Token: "t", ImageRepositoryHost: "quay.io", ImageRepositoryUsername: "u", ImageRepositoryPassword: "p"}}
+		buildResult = &nudging.NudgeBuildResult{BuiltImageRepository: "quay.io/org/img", BuiltImageTag: "v1", Digest: "sha256:aaa", FileMatches: ".*.yaml", SourceComponentName: "src"}
+		batchTarget = targets[0]
+		batchEntries = []nudging.BatchedRenovateEntry{{BuildResult: buildResult}}
+	})
+
+	newClient := func(funcs interceptor.Funcs, objs ...client.Object) client.Client {
+		return fake.NewClientBuilder().WithScheme(nudgeTestScheme()).
+			WithObjects(append([]client.Object{sa}, objs...)...).WithInterceptorFuncs(funcs).Build()
+	}
+
+	It("returns an error when the tenant CA lookup fails (immediate)", func() {
+		err := nudging.CreateNudgePipelineRun(context.Background(), newClient(failTenantGet), nudgingPLR, targets, buildResult, false)
+		Expect(err).To(MatchError(ContainSubstring("getting CA config map")))
+	})
+
+	It("returns an error when the tenant CA lookup fails (batched)", func() {
+		_, err := nudging.CreateBatchedNudgePipelineRun(context.Background(), newClient(failTenantGet), nudgingPLR, batchTarget, batchEntries, "b1", 0)
+		Expect(err).To(MatchError(ContainSubstring("getting CA config map")))
+	})
+
+	It("returns an error when listing the operator CA bundles fails", func() {
+		err := nudging.CreateNudgePipelineRun(context.Background(), newClient(failCAList), nudgingPLR, targets, buildResult, false)
+		Expect(err).To(MatchError(ContainSubstring("listing CA config maps")))
+	})
+
+	It("mounts no CA volume when the operator CA ConfigMap has no bundle", func() {
+		c := newClient(interceptor.Funcs{}, &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "operator-ca", Namespace: "integration-service",
+				Labels: map[string]string{tektonconsts.CaConfigMapLabel: "true"}},
+		})
+		Expect(nudging.CreateNudgePipelineRun(context.Background(), c, nudgingPLR, targets, buildResult, false)).To(Succeed())
+		plrList := &tektonv1.PipelineRunList{}
+		Expect(c.List(context.Background(), plrList, client.InNamespace("test-ns"))).To(Succeed())
+		Expect(caVolumeSource(&plrList.Items[0])).To(BeEmpty())
 	})
 })

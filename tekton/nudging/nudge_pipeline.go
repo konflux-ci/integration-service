@@ -552,22 +552,9 @@ func CreateBatchedNudgePipelineRun(
 		tokenKey, configKey, strconv.Quote(string(hostRulesJSON)),
 	)
 
-	operatorNamespace := os.Getenv("INTEGRATION_NS")
-	if operatorNamespace == "" {
-		operatorNamespace = "integration-service"
-	}
-
-	allCaConfigMaps := &corev1.ConfigMapList{}
-	if err := c.List(ctx, allCaConfigMaps,
-		client.InNamespace(operatorNamespace),
-		client.MatchingLabels{tektonconsts.CaConfigMapLabel: "true"},
-	); err != nil {
-		return "", fmt.Errorf("listing CA config maps in %s namespace: %w", operatorNamespace, err)
-	}
-	caConfigData := ""
-	if len(allCaConfigMaps.Items) > 0 {
-		log.Info("using CA config map", "name", allCaConfigMaps.Items[0].Name)
-		caConfigData = allCaConfigMaps.Items[0].Data[tektonconsts.CaConfigMapKey]
+	ca, err := resolveNudgeCA(ctx, c, namespace, caConfigMapName)
+	if err != nil {
+		return "", err
 	}
 
 	secret := &corev1.Secret{
@@ -577,14 +564,6 @@ func CreateBatchedNudgePipelineRun(
 	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Data:       configmaps,
-	}
-
-	var caConfigMap *corev1.ConfigMap
-	if caConfigData != "" {
-		caConfigMap = &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: caConfigMapName, Namespace: namespace},
-			Data:       map[string]string{tektonconsts.CaConfigMapKey: caConfigData},
-		}
 	}
 
 	saName := referencePLR.Spec.TaskRunTemplate.ServiceAccountName
@@ -673,29 +652,7 @@ func CreateBatchedNudgePipelineRun(
 		},
 	}
 
-	if caConfigData != "" {
-		caVolume := corev1.Volume{
-			Name: tektonconsts.CaVolumeMountName,
-			VolumeSource: corev1.VolumeSource{
-				ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{Name: caConfigMapName},
-					Items: []corev1.KeyToPath{{
-						Key:  tektonconsts.CaConfigMapKey,
-						Path: tektonconsts.CaFilePath,
-					}},
-				},
-			},
-		}
-		caVolumeMount := corev1.VolumeMount{
-			Name:      tektonconsts.CaVolumeMountName,
-			MountPath: tektonconsts.CaMountPath,
-			ReadOnly:  true,
-		}
-		pipelineRun.Spec.PipelineSpec.Tasks[0].TaskSpec.Volumes = append(
-			pipelineRun.Spec.PipelineSpec.Tasks[0].TaskSpec.Volumes, caVolume)
-		pipelineRun.Spec.PipelineSpec.Tasks[0].TaskSpec.Steps[0].VolumeMounts = append(
-			pipelineRun.Spec.PipelineSpec.Tasks[0].TaskSpec.Steps[0].VolumeMounts, caVolumeMount)
-	}
+	ca.addTo(pipelineRun)
 
 	addNudgeSecretVolume(pipelineRun, name)
 
@@ -706,7 +663,14 @@ func CreateBatchedNudgePipelineRun(
 	if err != nil {
 		return "", fmt.Errorf("creating or loading batched nudge PipelineRun %s: %w", name, err)
 	}
-	if err := createNudgeSupportObjectsOrCancel(ctx, c, persisted, secret, configMap, caConfigMap); err != nil {
+	caCopy := ca.copy
+	if !created && caCopy == nil {
+		caCopy, err = healAdoptedCaMount(ctx, c, persisted, namespace, caConfigMapName)
+		if err != nil {
+			return "", err
+		}
+	}
+	if err := createNudgeSupportObjectsOrCancel(ctx, c, persisted, secret, configMap, caCopy); err != nil {
 		return "", err
 	}
 
@@ -786,22 +750,9 @@ func CreateNudgePipelineRun(ctx context.Context, c client.Client, nudgingPLR *te
 		return nil
 	}
 
-	operatorNamespace := os.Getenv("INTEGRATION_NS")
-	if operatorNamespace == "" {
-		operatorNamespace = "integration-service"
-	}
-
-	allCaConfigMaps := &corev1.ConfigMapList{}
-	if err := c.List(ctx, allCaConfigMaps,
-		client.InNamespace(operatorNamespace),
-		client.MatchingLabels{tektonconsts.CaConfigMapLabel: "true"},
-	); err != nil {
-		return fmt.Errorf("listing CA config maps in %s namespace: %w", operatorNamespace, err)
-	}
-	caConfigData := ""
-	if len(allCaConfigMaps.Items) > 0 {
-		log.Info("using CA config map", "name", allCaConfigMaps.Items[0].Name)
-		caConfigData = allCaConfigMaps.Items[0].Data[tektonconsts.CaConfigMapKey]
+	ca, err := resolveNudgeCA(ctx, c, namespace, caConfigMapName)
+	if err != nil {
+		return err
 	}
 
 	secret := &corev1.Secret{
@@ -818,17 +769,6 @@ func CreateNudgePipelineRun(ctx context.Context, c client.Client, nudgingPLR *te
 			Namespace: namespace,
 		},
 		Data: configmaps,
-	}
-
-	var caConfigMap *corev1.ConfigMap
-	if caConfigData != "" {
-		caConfigMap = &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      caConfigMapName,
-				Namespace: namespace,
-			},
-			Data: map[string]string{tektonconsts.CaConfigMapKey: caConfigData},
-		}
 	}
 
 	// Determine the service account from the source build PLR.
@@ -911,31 +851,7 @@ func CreateNudgePipelineRun(ctx context.Context, c client.Client, nudgingPLR *te
 		},
 	}
 
-	if caConfigData != "" {
-		caVolume := corev1.Volume{
-			Name: tektonconsts.CaVolumeMountName,
-			VolumeSource: corev1.VolumeSource{
-				ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{Name: caConfigMapName},
-					Items: []corev1.KeyToPath{
-						{
-							Key:  tektonconsts.CaConfigMapKey,
-							Path: tektonconsts.CaFilePath,
-						},
-					},
-				},
-			},
-		}
-		caVolumeMount := corev1.VolumeMount{
-			Name:      tektonconsts.CaVolumeMountName,
-			MountPath: tektonconsts.CaMountPath,
-			ReadOnly:  true,
-		}
-		pipelineRun.Spec.PipelineSpec.Tasks[0].TaskSpec.Volumes = append(
-			pipelineRun.Spec.PipelineSpec.Tasks[0].TaskSpec.Volumes, caVolume)
-		pipelineRun.Spec.PipelineSpec.Tasks[0].TaskSpec.Steps[0].VolumeMounts = append(
-			pipelineRun.Spec.PipelineSpec.Tasks[0].TaskSpec.Steps[0].VolumeMounts, caVolumeMount)
-	}
+	ca.addTo(pipelineRun)
 
 	addNudgeSecretVolume(pipelineRun, name)
 
@@ -946,7 +862,14 @@ func CreateNudgePipelineRun(ctx context.Context, c client.Client, nudgingPLR *te
 	if err != nil {
 		return fmt.Errorf("creating or loading nudge PipelineRun %s: %w", name, err)
 	}
-	if err := createNudgeSupportObjectsOrCancel(ctx, c, persisted, secret, configMap, caConfigMap); err != nil {
+	caCopy := ca.copy
+	if !created && caCopy == nil {
+		caCopy, err = healAdoptedCaMount(ctx, c, persisted, namespace, caConfigMapName)
+		if err != nil {
+			return err
+		}
+	}
+	if err := createNudgeSupportObjectsOrCancel(ctx, c, persisted, secret, configMap, caCopy); err != nil {
 		return err
 	}
 
