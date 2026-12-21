@@ -326,6 +326,10 @@ const (
 	// CaConfigMapLabel identifies ConfigMaps containing trusted CA bundles
 	CaConfigMapLabel = "config.openshift.io/inject-trusted-cabundle"
 
+	// TenantCaConfigMapName is the ConfigMap with the trusted CA bundle that every tenant namespace
+	// gets (injected by Kyverno, or by trust-manager on IBM/ROKS). Nudge PipelineRuns mount it directly.
+	TenantCaConfigMapName = "trusted-ca"
+
 	// CaConfigMapKey is the key in CA ConfigMaps
 	CaConfigMapKey = "ca-bundle.crt"
 
