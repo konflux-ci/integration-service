@@ -156,11 +156,13 @@ func (i *IntegrationController) isScenarioInExpectedScenarios(testScenario *inte
 	return false
 }
 
-// WaitForAllIntegrationPipelinesToBeFinished wait for all integration pipelines to finish.
-func (i *IntegrationController) WaitForAllIntegrationPipelinesToBeFinished(testNamespace, applicationName string, snapshot *appstudioApi.Snapshot, expectedTestScenarios []string) error {
-	integrationTestScenarios, err := i.GetIntegrationTestScenarios(applicationName, testNamespace)
+// WaitForAllIntegrationPipelinesToBeFinished waits for all integration pipelines associated with the
+// given name to finish. When usingComponentGroups is true the name is treated as a ComponentGroup
+// (new model); otherwise it is treated as an Application (legacy model).
+func (i *IntegrationController) WaitForAllIntegrationPipelinesToBeFinished(testNamespace, componentGroupName string, snapshot *appstudioApi.Snapshot, expectedTestScenarios []string, usingComponentGroups bool) error {
+	integrationTestScenarios, err := i.GetIntegrationTestScenarios(componentGroupName, testNamespace, usingComponentGroups)
 	if err != nil {
-		return fmt.Errorf("unable to get IntegrationTestScenarios for Application %s/%s. Error: %v", testNamespace, applicationName, err)
+		return fmt.Errorf("unable to get IntegrationTestScenarios for ComponentGroup %s/%s. Error: %v", testNamespace, componentGroupName, err)
 	}
 
 	for _, testScenario := range *integrationTestScenarios {
@@ -177,13 +179,15 @@ func (i *IntegrationController) WaitForAllIntegrationPipelinesToBeFinished(testN
 	return nil
 }
 
-// WaitForFinalizerToGetRemovedFromAllIntegrationPipelineRuns waits for
-// the given finalizer to get removed from all integration pipelinesruns
-// that are related to the given application and namespace.
-func (i *IntegrationController) WaitForFinalizerToGetRemovedFromAllIntegrationPipelineRuns(testNamespace, applicationName string, snapshot *appstudioApi.Snapshot, expectedTestScenarios []string) error {
-	integrationTestScenarios, err := i.GetIntegrationTestScenarios(applicationName, testNamespace)
+// WaitForFinalizerToGetRemovedFromAllIntegrationPipelineRuns waits for the given finalizer to get
+// removed from all integration pipelineruns related to the given name. When usingComponentGroups is
+// true the name is treated as a ComponentGroup (new model); otherwise it is treated as an Application
+// (legacy model).
+// TODO: remove usingComponentGroups bool when we deprecate old application-specific code
+func (i *IntegrationController) WaitForFinalizerToGetRemovedFromAllIntegrationPipelineRuns(testNamespace, componentGroupName string, snapshot *appstudioApi.Snapshot, expectedTestScenarios []string, usingComponentGroups bool) error {
+	integrationTestScenarios, err := i.GetIntegrationTestScenarios(componentGroupName, testNamespace, usingComponentGroups)
 	if err != nil {
-		return fmt.Errorf("unable to get IntegrationTestScenarios for Application %s/%s. Error: %v", testNamespace, applicationName, err)
+		return fmt.Errorf("unable to get IntegrationTestScenarios for ComponentGroup %s/%s. Error: %v", testNamespace, componentGroupName, err)
 	}
 
 	for _, testScenario := range *integrationTestScenarios {
