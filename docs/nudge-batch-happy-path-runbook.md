@@ -142,11 +142,15 @@ Verify that active batches survive an integration-service controller restart.
 1. Wait for a batch to be `Firing`, then delete its
    `.status.activeBatches[].nudgePipelineRun`.
 2. Restart the controller by scaling it down and back up.
-3. Confirm the batch stays `Firing`, its `retryCount` increments, and its
-   `nudgePipelineRun` changes to the `-retry1` PipelineRun. If the controller
-   crashed after creating that retry but before patching status, the next
-   reconciliation adopts the existing retry PipelineRun instead of creating a
-   duplicate.
+3. Confirm the batch stays `Firing` until its hard deadline and does not retry
+   a PipelineRun whose outcome cannot be determined. It preserves its payload
+   and `retryCount` for manual investigation, then becomes `Failed` at the hard
+   deadline.
+
+Transient creation failures use `creationRetryCount` and are retried up to
+three times. Completed-delivery failures use `retryCount`; PipelineRun names
+are deterministic (`batchPipelineRunName(batchID, retryAttempt)`) so a restart
+adopts an already-created attempt rather than duplicating it.
 
 List PipelineRuns carrying a batch ID annotation:
 

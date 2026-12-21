@@ -742,6 +742,32 @@ var _ = Describe("Nudge batch firing integration", func() {
 		Expect(batch.Message).To(ContainSubstring("outcome is unknown"))
 	})
 
+	It("fails a missing firing PipelineRun after the batch hard deadline", func() {
+		buildPLR := buildPLRWithResults("missing-expired-plr-build")
+		now := metav1.Now()
+		batchID := "missing-expired-plr-batch"
+		nudgeConfig := &v1beta2.NudgeConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: v1beta2.NudgeConfigSingletonName, Namespace: namespace},
+			Spec:       v1beta2.NudgeConfigSpec{TargetConfig: []v1beta2.TargetConfig{{Target: targetName, BatchPolicy: &v1beta2.BatchPolicy{}}}},
+			Status: v1beta2.NudgeConfigStatus{ActiveBatches: []v1beta2.ActiveBatch{{
+				Target: targetName, BatchID: batchID, Phase: v1beta2.BatchPhaseFiring,
+				NudgePipelineRun: BatchedNudgePipelineRunName(batchID, 0),
+				CreatedAt:        metav1.NewTime(now.Add(-time.Hour)), HardDeadline: metav1.NewTime(now.Add(-time.Minute)),
+				Accumulated: []v1beta2.AccumulatedEntry{{From: sourceName, ImageDigest: sampleDigest, BuildPipelineRun: buildPLR.Name, CapturedAt: now, BuildServiceAccountName: defaultSAName}},
+			}}},
+		}
+		c := batchFireClient(nudgeConfig, buildPLR)
+
+		Expect(ProcessFiringNudgeBatches(ctx, c, nudgeConfig)).To(Succeed())
+
+		updated := &v1beta2.NudgeConfig{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(nudgeConfig), updated)).To(Succeed())
+		batch := updated.Status.ActiveBatches[0]
+		Expect(batch.Phase).To(Equal(v1beta2.BatchPhaseFailed))
+		Expect(batch.RetryCount).To(BeZero())
+		Expect(batch.Message).To(ContainSubstring("hard deadline"))
+	})
+
 	It("fails an all-failed batch with a deleted PipelineRun and continues processing later batches", func() {
 		now := metav1.Now()
 		completedName := BatchedNudgePipelineRunName("later-completed", 0)

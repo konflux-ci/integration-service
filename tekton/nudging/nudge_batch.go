@@ -297,6 +297,12 @@ func ProcessFiringNudgeBatchesWithReader(ctx context.Context, c client.Client, r
 					} else if !apierrors.IsNotFound(err) {
 						return fmt.Errorf("confirming nudge PipelineRun %q for batch %q: %w", batch.NudgePipelineRun, batch.BatchID, err)
 					} else {
+						if !batch.HardDeadline.IsZero() && !time.Now().Before(batch.HardDeadline.Time) {
+							batch.Phase = v1beta2.BatchPhaseFailed
+							batch.Message = fmt.Sprintf("nudge PipelineRun %s outcome is unknown after the batch hard deadline", batch.NudgePipelineRun)
+							changed = true
+							continue
+						}
 						batch.Message = fmt.Sprintf("nudge PipelineRun %s outcome is unknown after authoritative lookup", batch.NudgePipelineRun)
 						changed = true
 						continue
@@ -315,13 +321,6 @@ func ProcessFiringNudgeBatchesWithReader(ctx context.Context, c client.Client, r
 				continue
 			}
 			if plr.Status.CompletionTime == nil {
-				continue
-			}
-			if plrBatchID := plr.Annotations[tektonconsts.NudgeBatchIDAnnotation]; plrBatchID != "" && plrBatchID != batch.BatchID {
-				batch.Phase = v1beta2.BatchPhaseFailed
-				batch.Message = fmt.Sprintf("nudge PipelineRun %q batch-id %q does not match batch %q",
-					batch.NudgePipelineRun, plrBatchID, batch.BatchID)
-				changed = true
 				continue
 			}
 			if h.HasPipelineRunSucceeded(plr) {
@@ -346,8 +345,13 @@ func ProcessFiringNudgeBatchesWithReader(ctx context.Context, c client.Client, r
 			previousRetryCount := batch.RetryCount
 			batch.RetryCount++
 			if err := retryFiringBatch(ctx, c, latest, batch); err != nil {
-				if isRetryableBatchDeliveryError(err) {
+				if isRetryableFiringBatchDeliveryError(err) {
 					batch.RetryCount = previousRetryCount
+					if changed {
+						if patchErr := c.Status().Patch(ctx, latest, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{})); patchErr != nil {
+							return fmt.Errorf("persisting firing batch updates before retry: %w", patchErr)
+						}
+					}
 					return err
 				}
 				batch.Phase = v1beta2.BatchPhaseFailed
@@ -367,6 +371,13 @@ func isRetryableBatchDeliveryError(err error) bool {
 	return apierrors.IsConflict(err) || apierrors.IsTooManyRequests(err) ||
 		apierrors.IsServerTimeout(err) || apierrors.IsTimeout(err) ||
 		apierrors.IsServiceUnavailable(err) || apierrors.IsInternalError(err)
+}
+
+// isRetryableFiringBatchDeliveryError additionally retains a failed delivery
+// attempt for retry when the client loses its connection while creating its
+// replacement PipelineRun.
+func isRetryableFiringBatchDeliveryError(err error) bool {
+	return isRetryableBatchDeliveryError(err) || isTransientGitHubError(err)
 }
 
 // FilterExpiredTerminalBatches returns the subset of batches that should be retained,

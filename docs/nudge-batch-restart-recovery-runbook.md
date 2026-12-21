@@ -24,11 +24,15 @@ kubectl get nudgeconfig nudge-config -n <tenant-ns> \
 1. Wait for a batch to be `Firing`, then delete the PipelineRun named by
    `status.activeBatches[].nudgePipelineRun`.
 2. Restart the controller by scaling it to zero replicas and back up.
-3. Confirm the batch remains `Firing`, its `retryCount` increments, and its
-   `nudgePipelineRun` changes to the `-retry1` name. A new PipelineRun with that
-   name must exist. If the controller crashed after creating that retry but
-   before writing status, the next reconcile adopts the existing `-retry1`
-   PipelineRun instead of creating a duplicate.
+3. Confirm the batch remains `Firing` until its hard deadline and does not
+   consume `retryCount` or create a replacement PipelineRun: deletion makes the
+   delivery result unknowable. At the hard deadline it becomes `Failed`, so it
+   remains visible for manual recovery.
+
+Creation-side failures are tracked separately in `creationRetryCount`. The
+controller retries a transient creation error up to three times, using the
+deterministic name produced by `batchPipelineRunName(batchID, retryAttempt)`;
+a completed-delivery retry uses `retryCount` and the same naming rule.
 
 ```bash
 kubectl get pipelinerun -n <tenant-ns> -o json | \
