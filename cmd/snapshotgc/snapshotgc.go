@@ -14,7 +14,6 @@ import (
 	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
 	"github.com/konflux-ci/integration-service/gitops"
 	"github.com/konflux-ci/integration-service/pkg/keys"
-	releasev1alpha1 "github.com/konflux-ci/release-service/api/v1alpha1"
 	zap2 "go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	core "k8s.io/api/core/v1"
@@ -40,12 +39,6 @@ func keepSnapshotAnnotation(snapshot *applicationapiv1alpha1.Snapshot) (string, 
 func init() {
 	utilruntime.Must(applicationapiv1alpha1.AddToScheme(scheme))
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
-	utilruntime.Must(releasev1alpha1.AddToScheme(scheme))
-}
-
-// Stores pointers to resources to which the snapshot is associated
-type snapshotData struct {
-	release releasev1alpha1.Release
 }
 
 // Iterates tenant namespaces and garbage-collect their snapshots
@@ -63,47 +56,17 @@ func garbageCollectSnapshots(
 	for _, ns := range namespaces {
 		logger.V(1).Info("Processing namespace", "namespace", ns.Name)
 
-		// Use local copies per namespace to prevent cumulative decrease across namespaces
-		localPrSnapshotsToKeep := prSnapshotsToKeep
-		localNonPrSnapshotsToKeep := nonPrSnapshotsToKeep
-
-		snapToData := make(map[string]snapshotData)
-		snapToData, err = getSnapshotsForNSReleases(cl, snapToData, ns.Name, logger)
-		if err != nil {
-			logger.Error(
-				err,
-				"Failed getting releases associated with snapshots. Skipping namespace",
-				"namespace",
-				ns.Name,
-			)
+		snapshots := &applicationapiv1alpha1.SnapshotList{}
+		if err := cl.List(context.Background(), snapshots, client.InNamespace(ns.Name)); err != nil {
+			logger.Error(err, "Failed to list snapshots. Skipping namespace", "namespace", ns.Name)
 			continue
 		}
+		logger.V(1).Info("Found snapshots", "namespace", ns.Name, "count", len(snapshots.Items))
 
-		var candidates []applicationapiv1alpha1.Snapshot
-		candidates, err = getUnassociatedNSSnapshots(cl, snapToData, ns.Name, logger)
-		if err != nil {
-			logger.Error(
-				err,
-				"Failed getting unassociated snapshots. Skipping namespace",
-				"namespace", ns.Name,
-			)
-			continue
-		}
-		logger.V(1).Info(
-			"Found unassociated snapshots not associated with releases",
-			"namespace", ns.Name,
-			"count of unassociated snapshots", len(candidates),
-		)
-
-		candidates, keptPrSnapshots, keptNonPrSnapshots := filterSnapshotsWithKeepSnapshotAnnotation(candidates, logger)
-		localPrSnapshotsToKeep -= keptPrSnapshots
-		// Both the Snapshots associated with Releases and ones that have been marked with
-		// the keep snapshot annotation count against the non-PR limit
-		localNonPrSnapshotsToKeep -= keptNonPrSnapshots
-		localNonPrSnapshotsToKeep -= len(snapToData)
-
+		candidates, keptPR, keptNonPR := filterSnapshotsWithKeepSnapshotAnnotation(snapshots.Items, logger)
 		candidates = getSnapshotsForRemoval(
-			cl, candidates, localPrSnapshotsToKeep, localNonPrSnapshotsToKeep, minSnapShotsToKeepPerComponent, logger,
+			cl, candidates, prSnapshotsToKeep-keptPR, nonPrSnapshotsToKeep-keptNonPR,
+			minSnapShotsToKeepPerComponent, logger,
 		)
 
 		logger.V(1).Info(
@@ -174,71 +137,6 @@ func getTenantNamespaces(
 	namespaces = append(namespaces, konfluxTenantNamespaceList.Items...)
 
 	return namespaces, nil
-}
-
-// Gets a map to allow to tell with direct lookup if a snapshot is associated with
-// a release resource
-func getSnapshotsForNSReleases(
-	cl client.Client,
-	snapToData map[string]snapshotData,
-	namespace string,
-	logger logr.Logger,
-) (map[string]snapshotData, error) {
-	releases := &releasev1alpha1.ReleaseList{}
-	err := cl.List(
-		context.Background(),
-		releases,
-		&client.ListOptions{Namespace: namespace},
-	)
-	if err != nil {
-		logger.Error(err, "Failed to list releases")
-		return nil, err
-	}
-
-	for _, release := range releases.Items {
-		data, ok := snapToData[release.Spec.Snapshot]
-		if !ok {
-			data = snapshotData{}
-		}
-		data.release = release
-		snapToData[release.Spec.Snapshot] = data
-	}
-	return snapToData, nil
-}
-
-// Gets all namespace snapshots that aren't associated with a release
-func getUnassociatedNSSnapshots(
-	cl client.Client,
-	snapToData map[string]snapshotData,
-	namespace string,
-	logger logr.Logger,
-) ([]applicationapiv1alpha1.Snapshot, error) {
-	snaps := &applicationapiv1alpha1.SnapshotList{}
-	err := cl.List(
-		context.Background(),
-		snaps,
-		&client.ListOptions{Namespace: namespace},
-	)
-	if err != nil {
-		logger.Error(err, "Failed to list snapshots")
-		return nil, err
-	}
-
-	var unAssociatedSnaps []applicationapiv1alpha1.Snapshot
-
-	for _, snap := range snaps.Items {
-		if _, found := snapToData[snap.Name]; found {
-			logger.V(1).Info(
-				"Skipping snapshot as it's associated with release",
-				"namespace", snap.Namespace,
-				"snapshot.name", snap.Name,
-			)
-			continue
-		}
-		unAssociatedSnaps = append(unAssociatedSnaps, snap)
-	}
-
-	return unAssociatedSnaps, nil
 }
 
 // extractCancelledOrMergedPRSnapshots gets all namespace PR snapshots which were marked as cancelled or its PR is merged, and are not annotated with the keep snapshot annotation

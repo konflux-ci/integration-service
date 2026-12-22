@@ -13,13 +13,6 @@ rules:
 - apiGroups:
   - appstudio.redhat.com
   resources:
-  - releases
-  verbs:
-  - get
-  - list
-- apiGroups:
-  - appstudio.redhat.com
-  resources:
   - snapshots
   verbs:
   - get

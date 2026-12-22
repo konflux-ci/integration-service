@@ -3,11 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
-	"errors"
 	"strings"
 	"time"
 
-	gomonkey "github.com/agiledragon/gomonkey/v2"
 	"github.com/go-logr/logr"
 	applicationapiv1alpha1 "github.com/konflux-ci/application-api/api/v1alpha1"
 	"github.com/konflux-ci/integration-service/gitops"
@@ -30,226 +28,6 @@ var _ = Describe("Test garbage collection for snapshots", func() {
 	BeforeEach(func() {
 		buf.Reset()
 		logger = buflogr.NewWithBuffer(&buf)
-	})
-
-	Describe("Test getSnapshotsForNSReleases", func() {
-		It("Finds no snapshot when there are no releases", func() {
-
-			cl := fake.NewClientBuilder().
-				WithScheme(scheme).
-				WithLists(
-					&releasev1alpha1.ReleaseList{
-						Items: []releasev1alpha1.Release{},
-					}).Build()
-			snapToData := make(map[string]snapshotData)
-			output, err := getSnapshotsForNSReleases(cl, snapToData, "ns1", logger)
-
-			Expect(err).ShouldNot(HaveOccurred())
-			Expect(output).To(BeEmpty())
-		})
-
-		It("Finds a snapshot for a single release", func() {
-			rel1 := &releasev1alpha1.Release{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "my-release",
-					Namespace: "ns1",
-				},
-				Spec: releasev1alpha1.ReleaseSpec{
-					Snapshot: "my-snapshot",
-				},
-			}
-			rel2 := &releasev1alpha1.Release{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "another-ns-release",
-					Namespace: "another-ns",
-				},
-				Spec: releasev1alpha1.ReleaseSpec{
-					Snapshot: "another-snapshot",
-				},
-			}
-
-			cl := fake.NewClientBuilder().
-				WithScheme(scheme).
-				WithLists(
-					&releasev1alpha1.ReleaseList{
-						Items: []releasev1alpha1.Release{*rel1, *rel2},
-					}).Build()
-			snapToData := make(map[string]snapshotData)
-			output, err := getSnapshotsForNSReleases(cl, snapToData, "ns1", logger)
-
-			Expect(err).ShouldNot(HaveOccurred())
-			Expect(output).To(HaveLen(1))
-			Expect(output["my-snapshot"].release.Name).To(Equal("my-release"))
-		})
-
-		It("Finds multiple snapshots for multiple releases", func() {
-			rel1 := &releasev1alpha1.Release{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "rel1",
-					Namespace: "ns1",
-				},
-				Spec: releasev1alpha1.ReleaseSpec{
-					Snapshot: "snap1",
-				},
-			}
-			rel2 := &releasev1alpha1.Release{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "rel2",
-					Namespace: "ns1",
-				},
-				Spec: releasev1alpha1.ReleaseSpec{
-					Snapshot: "snap2",
-				},
-			}
-
-			cl := fake.NewClientBuilder().
-				WithScheme(scheme).
-				WithLists(
-					&releasev1alpha1.ReleaseList{
-						Items: []releasev1alpha1.Release{*rel1, *rel2},
-					}).Build()
-			snapToData := make(map[string]snapshotData)
-			output, err := getSnapshotsForNSReleases(cl, snapToData, "ns1", logger)
-
-			Expect(err).ShouldNot(HaveOccurred())
-			Expect(output).To(HaveLen(2))
-			Expect(output["snap1"].release.Name).To(Equal("rel1"))
-			Expect(output["snap2"].release.Name).To(Equal("rel2"))
-		})
-
-		It("Returns error when fails API call", func() {
-			cl := fake.NewClientBuilder().Build()
-			snapToData := make(map[string]snapshotData)
-			_, err := getSnapshotsForNSReleases(cl, snapToData, "ns1", logger)
-
-			Expect(err).Should(HaveOccurred())
-			Expect(err).To(MatchError(ContainSubstring(
-				"no kind is registered for the type v1alpha1.ReleaseList in scheme",
-			)))
-		})
-	})
-
-	Describe("Test getUnassociatedNSSnapshots", func() {
-		It("Finds no unassociated snapshots when there are no snapshots", func() {
-
-			cl := fake.NewClientBuilder().
-				WithScheme(scheme).
-				WithLists(
-					&applicationapiv1alpha1.SnapshotList{
-						Items: []applicationapiv1alpha1.Snapshot{},
-					}).Build()
-			snapToData := make(map[string]snapshotData)
-			output, err := getUnassociatedNSSnapshots(cl, snapToData, "ns1", logger)
-
-			Expect(err).ShouldNot(HaveOccurred())
-			Expect(output).To(BeEmpty())
-		})
-
-		It("Finds no unassociated snapshots when all are associated", func() {
-			snap1 := &applicationapiv1alpha1.Snapshot{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "associated-snapshot",
-					Namespace: "ns1",
-				},
-			}
-			snap2 := &applicationapiv1alpha1.Snapshot{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "another-associated-snapshot",
-					Namespace: "ns1",
-				},
-			}
-
-			cl := fake.NewClientBuilder().
-				WithScheme(scheme).
-				WithLists(
-					&applicationapiv1alpha1.SnapshotList{
-						Items: []applicationapiv1alpha1.Snapshot{*snap1, *snap2},
-					}).Build()
-			snapToData := make(map[string]snapshotData)
-			snapToData["associated-snapshot"] = snapshotData{}
-			snapToData["another-associated-snapshot"] = snapshotData{}
-			output, err := getUnassociatedNSSnapshots(cl, snapToData, "ns1", logger)
-
-			Expect(err).ShouldNot(HaveOccurred())
-			Expect(output).To(BeEmpty())
-		})
-
-		It("Finds unassociated snapshots when some snapshots are associated", func() {
-			snap1 := &applicationapiv1alpha1.Snapshot{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "associated-snapshot",
-					Namespace: "ns1",
-				},
-			}
-			snap2 := &applicationapiv1alpha1.Snapshot{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "another-associated-snapshot",
-					Namespace: "ns1",
-				},
-			}
-			snap3 := &applicationapiv1alpha1.Snapshot{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "unassociated-snapshot",
-					Namespace: "ns1",
-				},
-			}
-
-			cl := fake.NewClientBuilder().
-				WithScheme(scheme).
-				WithLists(
-					&applicationapiv1alpha1.SnapshotList{
-						Items: []applicationapiv1alpha1.Snapshot{
-							*snap1, *snap2, *snap3,
-						},
-					}).Build()
-			snapToData := make(map[string]snapshotData)
-			snapToData["associated-snapshot"] = snapshotData{}
-			snapToData["another-associated-snapshot"] = snapshotData{}
-			output, err := getUnassociatedNSSnapshots(cl, snapToData, "ns1", logger)
-
-			Expect(err).ShouldNot(HaveOccurred())
-			Expect(output).To(HaveLen(1))
-			Expect(output[0].Name).To(Equal("unassociated-snapshot"))
-		})
-
-		It("Finds unassociated snapshots when no snapshots are associated", func() {
-			snap1 := &applicationapiv1alpha1.Snapshot{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "unassociated-snapshot",
-					Namespace: "ns1",
-				},
-			}
-			snap2 := &applicationapiv1alpha1.Snapshot{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "another-unassociated-snapshot",
-					Namespace: "ns1",
-				},
-			}
-
-			cl := fake.NewClientBuilder().
-				WithScheme(scheme).
-				WithLists(
-					&applicationapiv1alpha1.SnapshotList{
-						Items: []applicationapiv1alpha1.Snapshot{*snap1, *snap2},
-					}).Build()
-			snapToData := make(map[string]snapshotData)
-			output, err := getUnassociatedNSSnapshots(cl, snapToData, "ns1", logger)
-
-			Expect(err).ShouldNot(HaveOccurred())
-			Expect(output).To(HaveLen(2))
-		})
-
-		It("Returns error when fails API call", func() {
-
-			cl := fake.NewClientBuilder().Build()
-			snapToData := make(map[string]snapshotData)
-			_, err := getUnassociatedNSSnapshots(cl, snapToData, "ns1", logger)
-
-			Expect(err).Should(HaveOccurred())
-			Expect(err).To(MatchError(ContainSubstring(
-				"no kind is registered for the type v1alpha1.SnapshotList in scheme",
-			)))
-		})
 	})
 
 	Describe("Test extractCancelledPRSnapshots", func() {
@@ -866,8 +644,21 @@ var _ = Describe("Test garbage collection for snapshots", func() {
 	})
 
 	Describe("Test garbageCollectSnapshots", func() {
-		It("Garbage collect snapshots from multiple namespaces", func() {
+		var testScheme *runtime.Scheme
+		var ns *core.Namespace
 
+		BeforeEach(func() {
+			testScheme = runtime.NewScheme()
+			Expect(core.AddToScheme(testScheme)).To(Succeed())
+			Expect(applicationapiv1alpha1.AddToScheme(testScheme)).To(Succeed())
+			Expect(releasev1alpha1.AddToScheme(testScheme)).To(Succeed())
+			ns = &core.Namespace{ObjectMeta: metav1.ObjectMeta{
+				Name:   "tenant",
+				Labels: map[string]string{"konflux-ci.dev/type": "tenant"},
+			}}
+		})
+
+		It("applies PR and non-PR limits across namespaces even when Releases reference older snapshots", func() {
 			ns1 := &core.Namespace{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "ns1",
@@ -898,54 +689,7 @@ var _ = Describe("Test garbage collection for snapshots", func() {
 				},
 			}
 
-			rel1 := &releasev1alpha1.Release{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "rel1",
-					Namespace: "ns1",
-				},
-				Spec: releasev1alpha1.ReleaseSpec{
-					Snapshot: "keep11",
-				},
-			}
-			rel2 := &releasev1alpha1.Release{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "rel2",
-					Namespace: "ns1",
-				},
-				Spec: releasev1alpha1.ReleaseSpec{
-					Snapshot: "keep21",
-				},
-			}
-
 			currentTime := time.Now()
-			keep11 := &applicationapiv1alpha1.Snapshot{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:              "keep11",
-					Namespace:         "ns1",
-					CreationTimestamp: metav1.NewTime(currentTime),
-				},
-			}
-			keep21 := &applicationapiv1alpha1.Snapshot{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:              "keep21",
-					Namespace:         "ns1",
-					CreationTimestamp: metav1.NewTime(currentTime),
-				},
-			}
-			keep31 := &applicationapiv1alpha1.Snapshot{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:              "keep31",
-					Namespace:         "ns1",
-					CreationTimestamp: metav1.NewTime(currentTime),
-				},
-			}
-			keep41 := &applicationapiv1alpha1.Snapshot{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:              "keep41",
-					Namespace:         "ns1",
-					CreationTimestamp: metav1.NewTime(currentTime),
-				},
-			}
 			newerPRSnap := &applicationapiv1alpha1.Snapshot{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "newer-pr-snapshot",
@@ -1082,20 +826,26 @@ var _ = Describe("Test garbage collection for snapshots", func() {
 				},
 			}
 
+			prRelease := &releasev1alpha1.Release{
+				ObjectMeta: metav1.ObjectMeta{Name: "pr-release", Namespace: ns1.Name},
+				Spec:       releasev1alpha1.ReleaseSpec{Snapshot: olderPRSnap.Name},
+			}
+			pushRelease := &releasev1alpha1.Release{
+				ObjectMeta: metav1.ObjectMeta{Name: "push-release", Namespace: ns1.Name},
+				Spec:       releasev1alpha1.ReleaseSpec{Snapshot: olderNonPRSnap.Name},
+			}
+
 			cl := fake.NewClientBuilder().
-				WithScheme(scheme).
+				WithScheme(testScheme).
+				WithObjects(prRelease, pushRelease).
 				WithLists(
 					&core.NamespaceList{
 						Items: []core.Namespace{*ns1, *ns2, *ns3, *ns4},
-					},
-					&releasev1alpha1.ReleaseList{
-						Items: []releasev1alpha1.Release{*rel1, *rel2},
 					},
 					&applicationapiv1alpha1.SnapshotList{
 						Items: []applicationapiv1alpha1.Snapshot{
 							*newerPRSnap, *olderPRSnap,
 							*newerNonPRSnap, *olderNonPRSnap,
-							*keep11, *keep21, *keep31, *keep41,
 							*newerPRSnapNs2, *olderPRSnapNs2,
 							*newerNonPRSnapNs3, *olderNonPRSnapNs3,
 							*newerPRSnapNs4, *olderPRSnapNs4,
@@ -1112,7 +862,7 @@ var _ = Describe("Test garbage collection for snapshots", func() {
 				Namespace: "ns1",
 			})
 			Expect(err).ShouldNot(HaveOccurred())
-			Expect(snapsBefore.Items).To(HaveLen(8))
+			Expect(snapsBefore.Items).To(HaveLen(4))
 			err = cl.List(context.Background(), snapsBefore, &client.ListOptions{
 				Namespace: "ns2",
 			})
@@ -1137,7 +887,13 @@ var _ = Describe("Test garbage collection for snapshots", func() {
 				Namespace: "ns1",
 			})
 			Expect(err).ShouldNot(HaveOccurred())
-			Expect(snapsAfter.Items).To(HaveLen(3))
+			Expect(snapsAfter.Items).To(ConsistOf(
+				HaveField("Name", newerPRSnap.Name),
+				HaveField("Name", newerNonPRSnap.Name),
+			))
+			releases := &releasev1alpha1.ReleaseList{}
+			Expect(cl.List(context.Background(), releases, client.InNamespace(ns1.Name))).To(Succeed())
+			Expect(releases.Items).To(HaveLen(2))
 			err = cl.List(context.Background(), snapsAfter, &client.ListOptions{
 				Namespace: "ns2",
 			})
@@ -1164,57 +920,79 @@ var _ = Describe("Test garbage collection for snapshots", func() {
 			)))
 		})
 
-		It("Does not fail if getSnapshotsForNSReleases fails for namespace", func() {
-			ns1 := &core.Namespace{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "ns1",
-					Labels: map[string]string{
-						"toolchain.dev.openshift.com/type": "tenant",
-					},
-				},
-			}
-			// using default scheme having namespace but not releases
-			cl := fake.NewClientBuilder().WithLists(
-				&core.NamespaceList{Items: []core.Namespace{*ns1}},
-			).Build()
+		DescribeTable("applies normal non-PR retention when a Release exists",
+			func(reference, keep, expected string) {
+				now := time.Now()
+				older := &applicationapiv1alpha1.Snapshot{ObjectMeta: metav1.ObjectMeta{
+					Name: "older", Namespace: ns.Name, CreationTimestamp: metav1.NewTime(now.Add(-time.Hour)),
+				}}
+				if keep != "" {
+					older.Annotations = map[string]string{keys.Test("keep-snapshot").New: keep}
+				}
+				newer := &applicationapiv1alpha1.Snapshot{ObjectMeta: metav1.ObjectMeta{
+					Name: "newer", Namespace: ns.Name, CreationTimestamp: metav1.NewTime(now),
+				}}
+				release := &releasev1alpha1.Release{
+					ObjectMeta: metav1.ObjectMeta{Name: "release", Namespace: ns.Name},
+					Spec:       releasev1alpha1.ReleaseSpec{Snapshot: reference},
+				}
+				cl := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(ns, older, newer, release).Build()
+				Expect(garbageCollectSnapshots(cl, logger, 0, 1, 0)).To(Succeed())
+				remaining := &applicationapiv1alpha1.SnapshotList{}
+				Expect(cl.List(context.Background(), remaining, client.InNamespace(ns.Name))).To(Succeed())
+				Expect(remaining.Items).To(ConsistOf(HaveField("Name", expected)))
+			},
+			Entry("deletes the older Snapshot even when a Release references it", "older", "", "newer"),
+			Entry("keeps the newest Snapshot when a Release references it", "newer", "", "newer"),
+			Entry("a missing Snapshot does not consume quota", "missing", "", "newer"),
+			Entry("a referenced Snapshot can still be explicitly kept", "older", "true", "older"),
+			Entry("a referenced Snapshot can still be protected by TTL", "older", "2h", "older"),
+			Entry("an expired TTL removes protection even with a Release", "older", "30m", "newer"),
+		)
 
-			err := garbageCollectSnapshots(cl, logger, 1, 1, 0)
-			Expect(err).ShouldNot(HaveOccurred())
-			logLines := strings.Split(buf.String(), "\n")
-			Expect(logLines[len(logLines)-2]).Should(ContainSubstring(
-				"Failed getting releases associated with snapshots.",
-			))
+		It("counts a referenced push snapshot towards its component minimum", func() {
+			now := time.Now()
+			older := &applicationapiv1alpha1.Snapshot{ObjectMeta: metav1.ObjectMeta{
+				Name: "older", Namespace: ns.Name, CreationTimestamp: metav1.NewTime(now.Add(-time.Hour)),
+				Labels: map[string]string{
+					keys.PAC("event-type").New: "push",
+					keys.Test("type").New:      "component",
+					keys.BuildComponent().New:  "component-a",
+				},
+			}}
+			newer := older.DeepCopy()
+			newer.Name = "newer"
+			newer.CreationTimestamp = metav1.NewTime(now)
+			release := &releasev1alpha1.Release{
+				ObjectMeta: metav1.ObjectMeta{Name: "release", Namespace: ns.Name},
+				Spec:       releasev1alpha1.ReleaseSpec{Snapshot: newer.Name},
+			}
+			cl := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(ns, older, newer, release).Build()
+			Expect(garbageCollectSnapshots(cl, logger, 0, 0, 1)).To(Succeed())
+			remaining := &applicationapiv1alpha1.SnapshotList{}
+			Expect(cl.List(context.Background(), remaining, client.InNamespace(ns.Name))).To(Succeed())
+			Expect(remaining.Items).To(ConsistOf(HaveField("Name", newer.Name)))
 		})
 
-		It("Does not fail if getUnassociatedNSSnapshots fails for namespace", func() {
-			ns1 := &core.Namespace{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "ns1",
-					Labels: map[string]string{
-						"toolchain.dev.openshift.com/type": "tenant",
-					},
-				},
-			}
+		It("collects snapshots without the Release API", func() {
+			snap := &applicationapiv1alpha1.Snapshot{ObjectMeta: metav1.ObjectMeta{
+				Name: "remove", Namespace: ns.Name,
+			}}
+			withoutReleases := runtime.NewScheme()
+			Expect(core.AddToScheme(withoutReleases)).To(Succeed())
+			Expect(applicationapiv1alpha1.AddToScheme(withoutReleases)).To(Succeed())
+			cl := fake.NewClientBuilder().WithScheme(withoutReleases).WithObjects(ns, snap).Build()
+			Expect(garbageCollectSnapshots(cl, logger, 0, 0, 0)).To(Succeed())
+			remaining := &applicationapiv1alpha1.SnapshotList{}
+			Expect(cl.List(context.Background(), remaining, client.InNamespace(ns.Name))).To(Succeed())
+			Expect(remaining.Items).To(BeEmpty())
+		})
 
-			// Monkey-patching getUnassociatedNSSnapshots so it returns with error
-			patches := gomonkey.ApplyFunc(
-				getUnassociatedNSSnapshots, func(cl client.Client,
-					snapToData map[string]snapshotData,
-					namespace string,
-					logger logr.Logger) ([]applicationapiv1alpha1.Snapshot, error) {
-					return nil, errors.New("")
-				})
-			defer patches.Reset()
-			cl := fake.NewClientBuilder().WithScheme(scheme).WithLists(
-				&core.NamespaceList{Items: []core.Namespace{*ns1}},
-			).Build()
-
-			err := garbageCollectSnapshots(cl, logger, 1, 1, 0)
-			Expect(err).ShouldNot(HaveOccurred())
-			logLines := strings.Split(buf.String(), "\n")
-			Expect(logLines[len(logLines)-2]).Should(ContainSubstring(
-				"Failed getting unassociated snapshots.",
-			))
+		It("skips a namespace if listing snapshots fails", func() {
+			// The default fake client knows about namespaces but has no Snapshot type.
+			cl := fake.NewClientBuilder().WithObjects(ns).Build()
+			Expect(garbageCollectSnapshots(cl, logger, 1, 1, 0)).To(Succeed())
+			Expect(buf.String()).To(ContainSubstring("Failed to list snapshots. Skipping namespace"))
 		})
 	})
 
