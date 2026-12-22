@@ -413,6 +413,14 @@ spec:
                         immediately once unblocked rather than being abandoned.
                       format: date-time
                       type: string
+                    manualRecoveryGeneration:
+                      description: |-
+                        ManualRecoveryGeneration identifies the current operator-requested delivery
+                        generation. It is incremented when forceFire reopens an exhausted failed
+                        batch, giving that recovery a stable PipelineRun identity and a fresh retry
+                        budget across controller restarts.
+                      format: int32
+                      type: integer
                     message:
                       description: Message provides additional human-readable context
                         about the current batch state.

@@ -224,8 +224,13 @@ func ProcessForceFireActionResult(ctx context.Context, c client.Client, nudgeCon
 			}
 			if batch.Phase == v1beta2.BatchPhaseFailed {
 				// A force-fire is an explicit new delivery attempt. Do not adopt the
-				// terminal PipelineRun recorded by the failed attempt.
-				batch.RetryCount++
+				// terminal PipelineRun recorded by the failed attempt. Persist a new
+				// generation before creating anything so a restarted reconcile adopts
+				// this recovery's deterministic PipelineRun name and gets a fresh
+				// normal retry budget.
+				batch.ManualRecoveryGeneration++
+				batch.RetryCount = 0
+				batch.CreationRetryCount = 0
 				batch.NudgePipelineRun = ""
 			}
 			// Revalidate failures added since the claim rather than overriding the
@@ -1070,7 +1075,7 @@ func fireBatch(ctx context.Context, c client.Client, nudgeConfig *v1beta2.NudgeC
 
 	plannedName := batch.NudgePipelineRun
 	if plannedName == "" {
-		plannedName = batchPipelineRunName(batch.BatchID, batch.RetryCount)
+		plannedName = batchPipelineRunName(batch.BatchID, batch.RetryCount, batch.ManualRecoveryGeneration)
 	}
 	existingPLR := &tektonv1.PipelineRun{}
 	// Retry everything but NotFound: the PipelineRun is read through the informer cache, and
@@ -1105,7 +1110,7 @@ func fireBatch(ctx context.Context, c client.Client, nudgeConfig *v1beta2.NudgeC
 		return err
 	}
 
-	plrName, err := CreateBatchedNudgePipelineRun(ctx, c, referencePLR, target, renovateEntries, batch.BatchID, batch.RetryCount)
+	plrName, err := CreateBatchedNudgePipelineRunForDelivery(ctx, c, referencePLR, target, renovateEntries, batch.BatchID, batch.RetryCount, batch.ManualRecoveryGeneration)
 	if err != nil {
 		return err
 	}
@@ -1127,7 +1132,7 @@ func retryFiringBatch(ctx context.Context, c client.Client, nudgeConfig *v1beta2
 	if err != nil {
 		return err
 	}
-	plrName, err := CreateBatchedNudgePipelineRun(ctx, c, referencePLR, target, renovateEntries, batch.BatchID, batch.RetryCount)
+	plrName, err := CreateBatchedNudgePipelineRunForDelivery(ctx, c, referencePLR, target, renovateEntries, batch.BatchID, batch.RetryCount, batch.ManualRecoveryGeneration)
 	if err != nil {
 		return err
 	}

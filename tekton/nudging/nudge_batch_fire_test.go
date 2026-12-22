@@ -616,7 +616,7 @@ var _ = Describe("Nudge batch firing integration", func() {
 		Expect(updated.Status.ActiveBatches[0].Phase).To(Equal(v1beta2.BatchPhaseFiring))
 	})
 
-	It("force-fires a failed batch as a fresh PipelineRun attempt", func() {
+	It("force-fires a failed batch as a fresh manual delivery generation", func() {
 		buildPLR := buildPLRWithResults("force-failed-build-plr")
 		now := metav1.Now()
 		batchID := "force-failed-batch"
@@ -641,10 +641,60 @@ var _ = Describe("Nudge batch firing integration", func() {
 		Expect(ProcessForceFireAction(ctx, c, nudgeConfig)).To(Succeed())
 		updated := &v1beta2.NudgeConfig{}
 		Expect(c.Get(ctx, client.ObjectKeyFromObject(nudgeConfig), updated)).To(Succeed())
-		Expect(updated.Status.ActiveBatches[0].RetryCount).To(Equal(int32(4)))
-		Expect(updated.Status.ActiveBatches[0].NudgePipelineRun).To(Equal(BatchedNudgePipelineRunName(batchID, 4)))
+		Expect(updated.Status.ActiveBatches[0].RetryCount).To(Equal(int32(0)))
+		Expect(updated.Status.ActiveBatches[0].ManualRecoveryGeneration).To(Equal(int32(1)))
+		Expect(updated.Status.ActiveBatches[0].NudgePipelineRun).To(Equal(BatchedNudgePipelineRunNameForDelivery(batchID, 0, 1)))
 		fresh := &tektonv1.PipelineRun{}
-		Expect(c.Get(ctx, types.NamespacedName{Name: BatchedNudgePipelineRunName(batchID, 4), Namespace: namespace}, fresh)).To(Succeed())
+		Expect(c.Get(ctx, types.NamespacedName{Name: BatchedNudgePipelineRunNameForDelivery(batchID, 0, 1), Namespace: namespace}, fresh)).To(Succeed())
+
+		// Replaying the still-persisted action simulates a controller restart before
+		// the controller consumes it. It must reuse the selected delivery generation.
+		Expect(ProcessForceFireAction(ctx, c, updated)).To(Succeed())
+		replayed := &v1beta2.NudgeConfig{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(nudgeConfig), replayed)).To(Succeed())
+		Expect(replayed.Status.ActiveBatches[0].NudgePipelineRun).To(Equal(fresh.Name))
+		nudgeRuns := &tektonv1.PipelineRunList{}
+		Expect(c.List(ctx, nudgeRuns, client.InNamespace(namespace), client.MatchingLabels{tektonconsts.NudgeTypeLabel: tektonconsts.NudgePipelineRunTypeValue})).To(Succeed())
+		Expect(nudgeRuns.Items).To(HaveLen(2))
+
+		fresh.Status.MarkFailed(tektonv1.PipelineRunReasonFailed.String(), "failed")
+		Expect(c.Status().Update(ctx, fresh)).To(Succeed())
+		Expect(ProcessFiringNudgeBatches(ctx, c, replayed)).To(Succeed())
+		afterRetry := &v1beta2.NudgeConfig{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(nudgeConfig), afterRetry)).To(Succeed())
+		Expect(afterRetry.Status.ActiveBatches[0].RetryCount).To(Equal(int32(1)))
+		Expect(afterRetry.Status.ActiveBatches[0].NudgePipelineRun).To(Equal(BatchedNudgePipelineRunNameForDelivery(batchID, 1, 1)))
+	})
+
+	It("uses a different stable generation for each manual recovery", func() {
+		buildPLR := buildPLRWithResults("second-force-failed-build-plr")
+		now := metav1.Now()
+		batchID := "second-force-failed-batch"
+		previousName := BatchedNudgePipelineRunNameForDelivery(batchID, maxBatchNudgePLRRetries, 1)
+		previous := &tektonv1.PipelineRun{ObjectMeta: metav1.ObjectMeta{
+			Name: previousName, Namespace: namespace,
+			Labels:      map[string]string{tektonconsts.NudgeTypeLabel: tektonconsts.NudgePipelineRunTypeValue},
+			Annotations: map[string]string{tektonconsts.NudgeBatchIDAnnotation: batchID},
+		}}
+		previous.Status.MarkFailed(tektonv1.PipelineRunReasonFailed.String(), "failed")
+		nudgeConfig := &v1beta2.NudgeConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: v1beta2.NudgeConfigSingletonName, Namespace: namespace},
+			Spec:       v1beta2.NudgeConfigSpec{TargetConfig: []v1beta2.TargetConfig{{Target: targetName, BatchPolicy: &v1beta2.BatchPolicy{}}}, Actions: &v1beta2.Actions{ForceFire: &v1beta2.ForceFireAction{Target: targetName}}},
+			Status: v1beta2.NudgeConfigStatus{ActiveBatches: []v1beta2.ActiveBatch{{
+				Target: targetName, BatchID: batchID, Phase: v1beta2.BatchPhaseFailed, RetryCount: maxBatchNudgePLRRetries, ManualRecoveryGeneration: 1,
+				CreatedAt: now, HardDeadline: metav1.NewTime(now.Add(time.Hour)), NudgePipelineRun: previousName,
+				Accumulated: []v1beta2.AccumulatedEntry{{From: sourceName, ImageDigest: sampleDigest, BuildPipelineRun: buildPLR.Name, CapturedAt: now, BuildServiceAccountName: defaultSAName}},
+			}}},
+		}
+		c := batchFireClient(nudgeConfig, buildPLR, previous)
+
+		Expect(ProcessForceFireAction(ctx, c, nudgeConfig)).To(Succeed())
+		updated := &v1beta2.NudgeConfig{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(nudgeConfig), updated)).To(Succeed())
+		batch := updated.Status.ActiveBatches[0]
+		Expect(batch.ManualRecoveryGeneration).To(Equal(int32(2)))
+		Expect(batch.RetryCount).To(Equal(int32(0)))
+		Expect(batch.NudgePipelineRun).To(Equal(BatchedNudgePipelineRunNameForDelivery(batchID, 0, 2)))
 	})
 
 	It("fails an accepted force-fire action with no eligible successful sources", func() {
