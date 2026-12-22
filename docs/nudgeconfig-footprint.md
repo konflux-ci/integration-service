@@ -17,6 +17,10 @@ The remaining ADR decision and any resulting API-limit changes are tracked in
 | Serialized status | 160 KiB | Footprint regression fixture sub-budget |
 | Serialized object | 614 KiB | Footprint regression fixture |
 
+The fixture sets `manualRecoveryGeneration: 1` on every retained active batch,
+so the ADR budget includes the persisted recovery-generation field introduced
+for force-fire restart safety.
+
 The 360-item status limit is a protective API limit, not a statement that every
 one of the 1,133 observed targets is active at the same instant. It bounds the
 persisted in-flight state; the controller removes terminal batches after their

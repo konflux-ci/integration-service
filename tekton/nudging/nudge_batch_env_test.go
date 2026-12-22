@@ -1280,6 +1280,8 @@ var _ = Describe("Nudge batch client operations", func() {
 			Expect(batch.Phase).To(Equal(v1beta2.BatchPhaseAccumulating))
 			Expect(batch.CreationRetryCount).To(Equal(int32(1)))
 			Expect(batch.RetryCount).To(BeZero())
+			Expect(batch.FireAt).NotTo(BeNil())
+			Expect(batch.FireAt.Time).To(BeTemporally(">", now.Time))
 			Expect(batch.Message).To(ContainSubstring("retryable nudge PipelineRun creation failure (1/3)"))
 		})
 

@@ -123,11 +123,12 @@ func TestForceFireLifecycleUncertainStatusDoesNotFireNextBatch(t *testing.T) {
 		t.Fatal("expected uncertain status response")
 	}
 	latest := getForceFireConfig(t, c, nc)
-	latest.Status.ActiveBatches[0].Phase = v1beta2.BatchPhaseCompleted
 	next := *latest.Status.ActiveBatches[0].DeepCopy()
 	next.BatchID = "target_456"
 	next.Phase = v1beta2.BatchPhaseAccumulating
-	latest.Status.ActiveBatches = append(latest.Status.ActiveBatches, next)
+	// Completion TTL may remove the claimed batch before the controller can
+	// consume the action. A later batch must not become its replacement.
+	latest.Status.ActiveBatches = []v1beta2.ActiveBatch{next}
 	if err := c.Status().Update(context.Background(), latest); err != nil {
 		t.Fatal(err)
 	}
@@ -136,16 +137,11 @@ func TestForceFireLifecycleUncertainStatusDoesNotFireNextBatch(t *testing.T) {
 		t.Fatalf("replay: %+v, %v", result, err)
 	}
 	latest = getForceFireConfig(t, c, nc)
-	if latest.Status.ActiveBatches[1].Phase != v1beta2.BatchPhaseAccumulating {
+	if latest.Status.ActiveBatches[0].Phase != v1beta2.BatchPhaseAccumulating {
 		t.Fatal("replay fired next batch")
 	}
-	// Completion TTL may remove the claimed batch before consumption succeeds.
-	latest.Status.ActiveBatches = latest.Status.ActiveBatches[1:]
-	if err := c.Status().Update(context.Background(), latest); err != nil {
-		t.Fatal(err)
-	}
-	if result, err = ProcessForceFireActionResult(context.Background(), c, latest); err != nil || result.Disposition != ForceFireIgnored {
-		t.Fatalf("removed batch replay: %+v, %v", result, err)
+	if result.Message != `batch for target "target" completed and expired before delivery` {
+		t.Fatalf("unexpected expired-batch message: %q", result.Message)
 	}
 }
 

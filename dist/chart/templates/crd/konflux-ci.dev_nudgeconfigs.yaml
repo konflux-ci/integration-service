@@ -413,6 +413,14 @@ spec:
                         immediately once unblocked rather than being abandoned.
                       format: date-time
                       type: string
+                    manualRecoveryGeneration:
+                      description: |-
+                        ManualRecoveryGeneration identifies the current operator-requested delivery
+                        generation. It is incremented when forceFire reopens an exhausted failed
+                        batch, giving that recovery a stable PipelineRun identity and a fresh retry
+                        budget across controller restarts.
+                      format: int32
+                      type: integer
                     message:
                       description: Message provides additional human-readable context
                         about the current batch state.
@@ -517,11 +525,53 @@ spec:
                   - type
                   type: object
                 type: array
+              forceFireReceipt:
+                description: |-
+                  ForceFireReceipt binds an in-flight forceFire action to its selected batch.
+                  It is controller-owned status rather than a GitOps-owned annotation.
+                properties:
+                  batchID:
+                    type: string
+                  disposition:
+                    type: string
+                  message:
+                    type: string
+                  request:
+                    type: string
+                required:
+                - request
+                type: object
               lastValidationTime:
                 description: LastValidationTime is the timestamp of the last successful
                   validation of the nudge graph.
                 format: date-time
                 type: string
+              missingReferences:
+                description: |-
+                  MissingReferences lists the spec.nudges references whose Components no longer
+                  exist in the namespace, as structured from/to lists so consumers do not have
+                  to parse the StaleReferences condition message.
+                  Entries are component names, or component/version when the reference is
+                  version-scoped, deduplicated. The field is omitted when there are no stale
+                  references: absence of the field means all references are valid.
+                  Like the StaleReferences condition, it is refreshed by the build pipeline
+                  controller when it reconciles a build PipelineRun in the namespace.
+                properties:
+                  from:
+                    description: From lists the missing 'from' component references.
+                    items:
+                      type: string
+                    maxItems: 4096
+                    type: array
+                    x-kubernetes-list-type: set
+                  to:
+                    description: To lists the missing 'to' component references.
+                    items:
+                      type: string
+                    maxItems: 4096
+                    type: array
+                    x-kubernetes-list-type: set
+                type: object
             type: object
         type: object
         x-kubernetes-validations:

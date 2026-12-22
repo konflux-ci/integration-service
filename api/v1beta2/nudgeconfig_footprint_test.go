@@ -100,12 +100,13 @@ func representativeNudgeConfigForFootprintTest() *NudgeConfig {
 	}
 	for batchIndex := 0; batchIndex < maxActiveBatches; batchIndex++ {
 		batch := ActiveBatch{
-			Target:       fmt.Sprintf("target-%04d", batchIndex),
-			BatchID:      fmt.Sprintf("batch-%04d", batchIndex),
-			Phase:        BatchPhaseBlocked,
-			CreatedAt:    now,
-			HardDeadline: metav1.NewTime(now.Add(4 * time.Hour)),
-			Message:      "waiting for a failed source to be rebuilt",
+			Target:                   fmt.Sprintf("target-%04d", batchIndex),
+			BatchID:                  fmt.Sprintf("batch-%04d", batchIndex),
+			Phase:                    BatchPhaseBlocked,
+			CreatedAt:                now,
+			HardDeadline:             metav1.NewTime(now.Add(4 * time.Hour)),
+			ManualRecoveryGeneration: 1,
+			Message:                  "waiting for a failed source to be rebuilt",
 		}
 		if batchIndex < representativeBatchEntries {
 			batch.Accumulated = append(batch.Accumulated, AccumulatedEntry{

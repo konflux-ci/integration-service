@@ -551,6 +551,13 @@ type ActiveBatch struct {
 	// +optional
 	RetryCount int32 `json:"retryCount,omitempty"`
 
+	// ManualRecoveryGeneration identifies the current operator-requested delivery
+	// generation. It is incremented when forceFire reopens an exhausted failed
+	// batch, giving that recovery a stable PipelineRun identity and a fresh retry
+	// budget across controller restarts.
+	// +optional
+	ManualRecoveryGeneration int32 `json:"manualRecoveryGeneration,omitempty"`
+
 	// CreationRetryCount is the number of retryable failures before the batch nudge
 	// PipelineRun was created. It is separate from RetryCount, which tracks completed
 	// delivery attempts.

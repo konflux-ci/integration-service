@@ -43,6 +43,7 @@ import (
 const (
 	maxBatchNudgePLRRetries      = 3
 	maxBatchNudgeCreationRetries = 3
+	batchCreationRetryDelay      = 5 * time.Second
 	// completedBatchTTL is how long a Completed batch is retained after completion for observability.
 	completedBatchTTL = 24 * time.Hour
 )
@@ -224,8 +225,13 @@ func ProcessForceFireActionResult(ctx context.Context, c client.Client, nudgeCon
 			}
 			if batch.Phase == v1beta2.BatchPhaseFailed {
 				// A force-fire is an explicit new delivery attempt. Do not adopt the
-				// terminal PipelineRun recorded by the failed attempt.
-				batch.RetryCount++
+				// terminal PipelineRun recorded by the failed attempt. Persist a new
+				// generation before creating anything so a restarted reconcile adopts
+				// this recovery's deterministic PipelineRun name and gets a fresh
+				// normal retry budget.
+				batch.ManualRecoveryGeneration++
+				batch.RetryCount = 0
+				batch.CreationRetryCount = 0
 				batch.NudgePipelineRun = ""
 			}
 			// Revalidate failures added since the claim rather than overriding the
@@ -252,7 +258,15 @@ func ProcessForceFireActionResult(ctx context.Context, c client.Client, nudgeCon
 			return c.Status().Patch(ctx, latest, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{}))
 		}
 		// A removed batch has already completed/expired. Never redirect its old
-		// request to the next batch for the same target.
+		// request to the next batch for the same target; persist why it was not
+		// delivered so the one-shot action remains observable to its caller.
+		original := latest.DeepCopy()
+		setReceiptResult(receipt, ForceFireResult{Disposition: ForceFireIgnored, Message: fmt.Sprintf("batch for target %q completed and expired before delivery", action.Target)})
+		latest.Status.ForceFireReceipt = receipt
+		if err := c.Status().Patch(ctx, latest, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{})); err != nil {
+			return err
+		}
+		result = receiptResult(receipt)
 		return nil
 	})
 	if err != nil {
@@ -387,6 +401,8 @@ func ProcessDueNudgeBatches(ctx context.Context, c client.Client, nudgeConfig *v
 					// this batch due for a later creation attempt.
 					batch.Phase = v1beta2.BatchPhaseAccumulating
 					batch.CreationRetryCount++
+					retryAt := metav1.NewTime(time.Now().Add(batchCreationRetryDelay))
+					batch.FireAt = &retryAt
 					batch.Message = fmt.Sprintf("retryable nudge PipelineRun creation failure (%d/%d): %s", batch.CreationRetryCount, maxBatchNudgeCreationRetries, err)
 					changed = true
 					continue
@@ -414,7 +430,9 @@ func ProcessFiringNudgeBatches(ctx context.Context, c client.Client, nudgeConfig
 
 // ProcessFiringNudgeBatchesWithReader confirms a cache miss through reader before
 // treating a tracked PipelineRun outcome as unknown. A true absence is deliberately
-// not retried: KFLUXSE-597 requires unknown outcomes not to consume a retry.
+// not retried: KFLUXSE-597 requires unknown outcomes not to consume a retry. The
+// unknown outcome is retained only until the batch hard deadline, then becomes Failed
+// so an operator can recover it with forceFire instead of polling indefinitely.
 func ProcessFiringNudgeBatchesWithReader(ctx context.Context, c client.Client, reader client.Reader, nudgeConfig *v1beta2.NudgeConfig) error {
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		latest := &v1beta2.NudgeConfig{}
@@ -441,12 +459,12 @@ func ProcessFiringNudgeBatchesWithReader(ctx context.Context, c client.Client, r
 					} else if !apierrors.IsNotFound(err) {
 						return fmt.Errorf("confirming nudge PipelineRun %q for batch %q: %w", batch.NudgePipelineRun, batch.BatchID, err)
 					} else {
-						batch.Message = fmt.Sprintf("nudge PipelineRun %s outcome is unknown after authoritative lookup", batch.NudgePipelineRun)
+						markUnknownPipelineRunOutcome(batch)
 						changed = true
 						continue
 					}
 				} else {
-					batch.Message = fmt.Sprintf("nudge PipelineRun %s outcome is unknown", batch.NudgePipelineRun)
+					markUnknownPipelineRunOutcome(batch)
 					changed = true
 					continue
 				}
@@ -505,6 +523,15 @@ func ProcessFiringNudgeBatchesWithReader(ctx context.Context, c client.Client, r
 		}
 		return c.Status().Patch(ctx, latest, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{}))
 	})
+}
+
+func markUnknownPipelineRunOutcome(batch *v1beta2.ActiveBatch) {
+	if !batch.HardDeadline.IsZero() && !time.Now().Before(batch.HardDeadline.Time) {
+		batch.Phase = v1beta2.BatchPhaseFailed
+		batch.Message = fmt.Sprintf("nudge PipelineRun %s outcome remained unknown past the batch hard deadline", batch.NudgePipelineRun)
+		return
+	}
+	batch.Message = fmt.Sprintf("nudge PipelineRun %s outcome is unknown", batch.NudgePipelineRun)
 }
 
 func isRetryableBatchDeliveryError(err error) bool {
@@ -1070,7 +1097,7 @@ func fireBatch(ctx context.Context, c client.Client, nudgeConfig *v1beta2.NudgeC
 
 	plannedName := batch.NudgePipelineRun
 	if plannedName == "" {
-		plannedName = batchPipelineRunName(batch.BatchID, batch.RetryCount)
+		plannedName = batchPipelineRunName(batch.BatchID, batch.RetryCount, batch.ManualRecoveryGeneration)
 	}
 	existingPLR := &tektonv1.PipelineRun{}
 	// Retry everything but NotFound: the PipelineRun is read through the informer cache, and
@@ -1105,7 +1132,7 @@ func fireBatch(ctx context.Context, c client.Client, nudgeConfig *v1beta2.NudgeC
 		return err
 	}
 
-	plrName, err := CreateBatchedNudgePipelineRun(ctx, c, referencePLR, target, renovateEntries, batch.BatchID, batch.RetryCount)
+	plrName, err := CreateBatchedNudgePipelineRunForDelivery(ctx, c, referencePLR, target, renovateEntries, batch.BatchID, batch.RetryCount, batch.ManualRecoveryGeneration)
 	if err != nil {
 		return err
 	}
@@ -1127,7 +1154,7 @@ func retryFiringBatch(ctx context.Context, c client.Client, nudgeConfig *v1beta2
 	if err != nil {
 		return err
 	}
-	plrName, err := CreateBatchedNudgePipelineRun(ctx, c, referencePLR, target, renovateEntries, batch.BatchID, batch.RetryCount)
+	plrName, err := CreateBatchedNudgePipelineRunForDelivery(ctx, c, referencePLR, target, renovateEntries, batch.BatchID, batch.RetryCount, batch.ManualRecoveryGeneration)
 	if err != nil {
 		return err
 	}

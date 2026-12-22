@@ -497,13 +497,30 @@ func CreateBatchedNudgePipelineRun(
 	batchID string,
 	retryAttempt int32,
 ) (string, error) {
+	return CreateBatchedNudgePipelineRunForDelivery(ctx, c, referencePLR, target, entries, batchID, retryAttempt, 0)
+}
+
+// CreateBatchedNudgePipelineRunForDelivery creates or adopts one deterministic
+// PipelineRun for a batch delivery generation. Manual recovery generations are
+// distinct from normal retries so reopening an exhausted batch cannot adopt its
+// terminal PipelineRun.
+func CreateBatchedNudgePipelineRunForDelivery(
+	ctx context.Context,
+	c client.Client,
+	referencePLR *tektonv1.PipelineRun,
+	target NudgeTarget,
+	entries []BatchedRenovateEntry,
+	batchID string,
+	retryAttempt int32,
+	manualRecoveryGeneration int32,
+) (string, error) {
 	log := logger.FromContext(ctx)
 
 	if len(entries) == 0 {
 		return "", fmt.Errorf("batched nudge requires at least one build entry")
 	}
 
-	name := batchPipelineRunName(batchID, retryAttempt)
+	name := batchPipelineRunName(batchID, retryAttempt, manualRecoveryGeneration)
 	namespace := referencePLR.Namespace
 	// One CA ConfigMap per attempt: the CA ConfigMap carries an owner reference to this
 	// PipelineRun, so a name shared with the retry attempts would let the pruning of one
@@ -735,23 +752,32 @@ func validateBatchedNudgePipelineRun(pipelineRun *tektonv1.PipelineRun, batchID 
 
 // BatchedNudgePipelineRunName returns the Tekton PipelineRun name for a fired nudge batch.
 func BatchedNudgePipelineRunName(batchID string, retryAttempt int32) string {
-	return batchPipelineRunName(batchID, retryAttempt)
+	return batchPipelineRunName(batchID, retryAttempt, 0)
 }
 
-func batchPipelineRunName(batchID string, retryAttempt int32) string {
+// BatchedNudgePipelineRunNameForDelivery returns the deterministic PipelineRun
+// name for a batch delivery generation and its retry attempt.
+func BatchedNudgePipelineRunNameForDelivery(batchID string, retryAttempt, manualRecoveryGeneration int32) string {
+	return batchPipelineRunName(batchID, retryAttempt, manualRecoveryGeneration)
+}
+
+func batchPipelineRunName(batchID string, retryAttempt, manualRecoveryGeneration int32) string {
 	safe := strings.ToLower(batchID)
 	safe = strings.ReplaceAll(safe, "_", "-")
 	base := fmt.Sprintf("nudge-batch-%s", safe)
-	retrySuffix := ""
+	suffix := ""
+	if manualRecoveryGeneration > 0 {
+		suffix += fmt.Sprintf("-manual%d", manualRecoveryGeneration)
+	}
 	if retryAttempt > 0 {
-		retrySuffix = fmt.Sprintf("-retry%d", retryAttempt)
+		suffix += fmt.Sprintf("-retry%d", retryAttempt)
 	}
 	const maxNameLength = 63
-	if len(base)+len(retrySuffix) > maxNameLength {
+	if len(base)+len(suffix) > maxNameLength {
 		const hashSuffixLength = 13 // '-' plus deterministicSuffix's 12 characters
-		base = base[:maxNameLength-len(retrySuffix)-hashSuffixLength] + "-" + deterministicSuffix(base)
+		base = base[:maxNameLength-len(suffix)-hashSuffixLength] + "-" + deterministicSuffix(base)
 	}
-	return base + retrySuffix
+	return base + suffix
 }
 
 // CreateNudgePipelineRun creates the Renovate PipelineRun plus its supporting Secret and

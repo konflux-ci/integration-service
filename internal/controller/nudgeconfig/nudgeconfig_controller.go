@@ -75,6 +75,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	hadForceFire := nudgeConfig.Spec.Actions != nil && nudgeConfig.Spec.Actions.ForceFire != nil
+	forceFireSuperseded := false
 	if hadForceFire {
 		forceFireResult, err := nudging.ProcessForceFireActionResult(ctx, r.Client, nudgeConfig)
 		if err != nil {
@@ -82,28 +83,33 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return reconcile.Result{}, err
 		}
 		if forceFireResult.Disposition == nudging.ForceFireSuperseded {
-			return reconcile.Result{RequeueAfter: minBatchRequeue}, nil
+			// The action changed while it was being claimed. Continue through the
+			// normal cleanup path so stale terminal feedback does not outlive it.
+			hadForceFire = false
+			forceFireSuperseded = true
 		}
-		switch forceFireResult.Disposition {
-		case nudging.ForceFireRejected:
-			if err := nudging.SetForceFireRejectedCondition(ctx, r.Client, nudgeConfig, forceFireResult.Message); err != nil {
-				logger.Error(err, "Failed to record forceFire rejection")
-				return reconcile.Result{}, err
+		if !forceFireSuperseded {
+			switch forceFireResult.Disposition {
+			case nudging.ForceFireRejected:
+				if err := nudging.SetForceFireRejectedCondition(ctx, r.Client, nudgeConfig, forceFireResult.Message); err != nil {
+					logger.Error(err, "Failed to record forceFire rejection")
+					return reconcile.Result{}, err
+				}
+			case nudging.ForceFireIgnored:
+				if err := nudging.SetForceFireIgnoredCondition(ctx, r.Client, nudgeConfig, forceFireResult.Message); err != nil {
+					logger.Error(err, "Failed to record ignored forceFire action")
+					return reconcile.Result{}, err
+				}
 			}
-		case nudging.ForceFireIgnored:
-			if err := nudging.SetForceFireIgnoredCondition(ctx, r.Client, nudgeConfig, forceFireResult.Message); err != nil {
-				logger.Error(err, "Failed to record ignored forceFire action")
-				return reconcile.Result{}, err
-			}
-		}
-		if forceFireResult.Disposition != nudging.ForceFireNone {
-			if err := nudging.ClearNudgeConfigActions(ctx, r.Client, nudgeConfig); err != nil {
-				logger.Error(err, "Failed to clear processed nudge config actions")
-				return reconcile.Result{}, err
-			}
-			if err := nudging.ClearForceFireReceipt(ctx, r.Client, nudgeConfig); err != nil {
-				logger.Error(err, "Failed to clear processed forceFire receipt")
-				return reconcile.Result{}, err
+			if forceFireResult.Disposition != nudging.ForceFireNone {
+				if err := nudging.ClearNudgeConfigActions(ctx, r.Client, nudgeConfig); err != nil {
+					logger.Error(err, "Failed to clear processed nudge config actions")
+					return reconcile.Result{}, err
+				}
+				if err := nudging.ClearForceFireReceipt(ctx, r.Client, nudgeConfig); err != nil {
+					logger.Error(err, "Failed to clear processed forceFire receipt")
+					return reconcile.Result{}, err
+				}
 			}
 		}
 	}
@@ -146,6 +152,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if nextWake <= 0 || nextWake > minBatchRequeue {
 			nextWake = minBatchRequeue
 		}
+	}
+	if forceFireSuperseded && (nextWake <= 0 || nextWake > minBatchRequeue) {
+		nextWake = minBatchRequeue
 	}
 	if nextWake <= 0 {
 		return reconcile.Result{}, nil
