@@ -83,7 +83,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		if forceFireResult.Disposition == nudging.ForceFireSuperseded {
 			// The replacement action is already persisted, so process it immediately.
-			return reconcile.Result{Requeue: true}, nil
+			return reconcile.Result{RequeueAfter: time.Nanosecond}, nil
 		}
 		switch forceFireResult.Disposition {
 		case nudging.ForceFireRejected:

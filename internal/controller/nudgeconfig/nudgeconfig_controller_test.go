@@ -363,7 +363,7 @@ var _ = Describe("NudgeConfig reconciler", func() {
 			Expect(updated.Spec.Actions.ForceFire).NotTo(BeNil())
 		})
 
-		It("should not supersede an action after an unrelated generation change", func() {
+		It("should immediately requeue when an action is superseded by a generation change", func() {
 			nudgeConfig := &v1beta2.NudgeConfig{
 				ObjectMeta: metav1.ObjectMeta{Name: v1beta2.NudgeConfigSingletonName, Namespace: "default"},
 				Spec: v1beta2.NudgeConfigSpec{Actions: &v1beta2.Actions{
@@ -387,7 +387,7 @@ var _ = Describe("NudgeConfig reconciler", func() {
 
 			result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(nudgeConfig)})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result.RequeueAfter).To(BeZero())
+			Expect(result.RequeueAfter).To(Equal(time.Nanosecond))
 		})
 
 		It("should clear spec.actions after processing", func() {
