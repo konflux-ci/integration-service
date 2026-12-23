@@ -507,6 +507,12 @@ func TestNudgeConfigStatusDeepCopy(t *testing.T) {
 				Message: "All referenced components exist in namespace",
 			},
 		},
+		ForceFireReceipt: &ForceFireReceipt{
+			Request:     "request-hash",
+			BatchID:     "batch-1",
+			Disposition: "Applied",
+			Message:     "force-fire applied",
+		},
 	}
 
 	copied := original.DeepCopy()
@@ -516,9 +522,16 @@ func TestNudgeConfigStatusDeepCopy(t *testing.T) {
 	if copied.Conditions[0].Type != "Valid" {
 		t.Errorf("Expected condition type 'Valid', got '%s'", copied.Conditions[0].Type)
 	}
+	if copied.ForceFireReceipt == nil || copied.ForceFireReceipt.Request != "request-hash" {
+		t.Fatalf("Expected ForceFireReceipt to be deep-copied, got %+v", copied.ForceFireReceipt)
+	}
 
 	copied.Conditions[0].Type = "Invalid"
 	if original.Conditions[0].Type != "Valid" {
 		t.Errorf("Original Status was modified: got '%s'", original.Conditions[0].Type)
+	}
+	copied.ForceFireReceipt.Message = "changed"
+	if original.ForceFireReceipt.Message != "force-fire applied" {
+		t.Errorf("Original ForceFireReceipt was modified: got %q", original.ForceFireReceipt.Message)
 	}
 }

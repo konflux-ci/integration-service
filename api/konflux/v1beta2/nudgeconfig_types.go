@@ -47,6 +47,9 @@ const NudgeConfigConditionForceFireIgnored = "ForceFireIgnored"
 // NudgeConfigConditionBatchBlocked is set while any active batch is in Blocked phase (ADR 0072).
 const NudgeConfigConditionBatchBlocked = "BatchBlocked"
 
+// NudgeConfigConditionPipelineRunOutcomeUnknown is set while a firing batch's PipelineRun cannot be found.
+const NudgeConfigConditionPipelineRunOutcomeUnknown = "PipelineRunOutcomeUnknown"
+
 // NudgeRelationship defines a single nudge from one component to another.
 type NudgeRelationship struct {
 	// From is the source component name that triggers the nudge when its build succeeds.
@@ -550,6 +553,12 @@ type ActiveBatch struct {
 	// Persisted to survive controller restarts.
 	// +optional
 	RetryCount int32 `json:"retryCount,omitempty"`
+
+	// CreationRetryCount is the number of retryable failures before the batch nudge
+	// PipelineRun was created. It is separate from RetryCount, which tracks completed
+	// delivery attempts.
+	// +optional
+	CreationRetryCount int32 `json:"creationRetryCount,omitempty"`
 }
 
 // NudgeConfigStatus defines the observed state of NudgeConfig.
@@ -585,6 +594,11 @@ type NudgeConfigStatus struct {
 	// controller when it reconciles a build PipelineRun in the namespace.
 	// +optional
 	MissingReferences *MissingReferences `json:"missingReferences,omitempty"`
+
+	// ForceFireReceipt binds an in-flight forceFire action to its selected batch.
+	// It is controller-owned status rather than a GitOps-owned annotation.
+	// +optional
+	ForceFireReceipt *ForceFireReceipt `json:"forceFireReceipt,omitempty"`
 }
 
 // MissingReferences holds the deduplicated missing 'from' and 'to' component
@@ -601,6 +615,18 @@ type MissingReferences struct {
 	// +kubebuilder:validation:MaxItems=4096
 	// +optional
 	To []string `json:"to,omitempty"`
+}
+
+// ForceFireReceipt records the durable selection and terminal outcome of a forceFire action.
+type ForceFireReceipt struct {
+	// Request identifies the forceFire action that owns this receipt.
+	Request string `json:"request"`
+	// BatchID identifies the batch selected for the forceFire action.
+	BatchID string `json:"batchID,omitempty"`
+	// Disposition records the terminal processing result for the action.
+	Disposition string `json:"disposition,omitempty"`
+	// Message gives human-readable detail about the processing result.
+	Message string `json:"message,omitempty"`
 }
 
 // +kubebuilder:object:root=true
