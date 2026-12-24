@@ -32,13 +32,23 @@ spec:
     - name: konflux-test-infra-secret
       description: The name of secret where testing infrastructures credentials are stored.
       type: string
+    - name: harden-control-plane
+      description: >-
+        Passed to the provision task's protect-control-plane StepAction.
+        Default "false": with catalog commit 0dcb8565 (protect-control-plane/0.4)
+        hardening fails the whole provision task — the etcd patch has a hard-coded
+        100s budget and patching etcd restarts the API server, so the patch pod
+        polls get "connection refused" until the budget expires (see STONEINTG-1934).
+        Flip back to "true" once the catalog fixes the budget/wait behavior.
+      type: string
+      default: 'false'
     - name: catalog-revision
       description: >-
         tekton-integration-catalog commit that owns the cluster provisioning contract.
         Used by both the provision and deprovision tasks and the StepActions they resolve,
         so they cannot drift apart.
       type: string
-      default: '0264e3b883a10032ee345899729f94bbe33a6c5f'
+      default: '0dcb85657c6537a1795e1789f86cd07dcf90cd3c'
     - name: konflux-ci-revision
       description: >-
         konflux-ci revision used for BOTH the deploy-konflux task and the content it deploys.
@@ -79,7 +89,7 @@ spec:
           - name: revision
             value: $(params.catalog-revision)
           - name: pathInRepo
-            value: tasks/mapt-oci/kind-aws-spot/provision/0.4/kind-aws-provision.yaml
+            value: tasks/mapt-oci/kind-aws-spot/provision/0.5/kind-aws-provision.yaml
       params:
         - name: secret-aws-credentials
           value: mapt-kind-secret
@@ -120,7 +130,7 @@ spec:
         - name: spot
           value: "false"
         - name: harden-control-plane
-          value: "true"
+          value: $(params.harden-control-plane)
     - name: deploy-konflux
       runAfter:
         - provision-kind-cluster
@@ -317,7 +327,7 @@ spec:
           - name: revision
             value: $(params.catalog-revision)
           - name: pathInRepo
-            value: tasks/mapt-oci/kind-aws-spot/deprovision/0.1/kind-aws-deprovision.yaml
+            value: tasks/mapt-oci/kind-aws-spot/deprovision/0.3/kind-aws-deprovision.yaml
       params:
         - name: secret-aws-credentials
           value: mapt-kind-secret
