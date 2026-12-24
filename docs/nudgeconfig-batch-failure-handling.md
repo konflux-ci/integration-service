@@ -58,6 +58,20 @@ eligible sources immediately before payload construction ensures that both
 `nudging-components` and `nudging-digests` represent only the delivered
 sources, including when status contains legacy or overlapping entries.
 
+## Retry recovery
+
+The controller tracks creation failures separately in `creationRetryCount` and
+retries transient failures up to three times. A PipelineRun that completes
+unsuccessfully uses `retryCount`, also capped at three retries. Attempt names
+are deterministic through `batchPipelineRunName(batchID, retryAttempt)`, which
+lets reconciliation adopt an attempt created before status was patched.
+
+When the cache cannot find a firing PipelineRun, the controller confirms the
+miss with an authoritative API reader. If it is absent there too, its outcome
+is unknown: the batch stays `Firing` without consuming a retry until its hard
+deadline, then becomes `Failed` for manual recovery. This behavior was
+introduced by KFLUXSE-597 / PR #1917.
+
 ## References
 
 - ADR-0072, *Batched Nudging for Many-to-One Component Dependencies*.
