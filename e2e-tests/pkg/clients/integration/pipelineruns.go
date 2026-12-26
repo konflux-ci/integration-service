@@ -87,7 +87,7 @@ func (i *IntegrationController) GetIntegrationPipelineRun(integrationTestScenari
 	}
 
 	list := &tektonv1.PipelineRunList{}
-	err := i.KubeRest().List(context.Background(), list, opts...)
+	err := i.restClient().List(context.Background(), list, opts...)
 
 	if err != nil && !k8sErrors.IsNotFound(err) {
 		return nil, fmt.Errorf("error listing pipelineruns in %s namespace", namespace)
@@ -321,7 +321,7 @@ func (i *IntegrationController) IsIntegrationPipelinerunCancelled(integrationTes
 	if !pipelinerun.Status.GetCondition(apis.ConditionSucceeded).IsUnknown() || pipelinerun.Spec.Status == tektonv1.PipelineRunSpecStatusCancelledRunFinally {
 		return true, nil
 	}
-	return true, nil
+	return false, nil
 }
 
 // AddIntegrationTestRerunLabel adding re-run label to snapshot
