@@ -36,6 +36,11 @@ type ComponentSource struct {
 	// Optional.
 	DockerfilePath string `json:"dockerfilePath,omitempty"`
 
+	// ScmSecret specifies a source control management secret explicitly.
+	// When the secret is specified, automatic secret lookup won't be used.
+	// When the secret is changed, it will also be updated in the Repository CR.
+	ScmSecret string `json:"scmSecret,omitempty"`
+
 	// List of all versions for this component.
 	// Optional.
 	Versions []ComponentVersion `json:"versions,omitempty"`
@@ -264,6 +269,10 @@ type ComponentStatus struct {
 
 	// Name of Repository CR for the component.
 	PacRepository string `json:"pac-repository,omitempty"`
+
+	// Name of the source control management secret,
+	// either set explicitly via spec.ScmSecret or by automatic secret lookup.
+	ScmSecret string `json:"scmSecret,omitempty"`
 
 	// All versions which were processed by onboarding.
 	// When version is removed from the spec, offboarding will remove it from the status.
