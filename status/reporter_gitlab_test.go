@@ -853,6 +853,30 @@ var _ = Describe("GitLabReporter", func() {
 			Expect(body).To(ContainSubstring(`"running"`))
 		})
 
+		It("keeps overall state failed when InProgress follows a required failure", func() {
+			var body string
+			targetPath := fmt.Sprintf("/projects/%s/statuses/%s", targetProjectID, digest)
+			mux.HandleFunc(targetPath, func(rw http.ResponseWriter, r *http.Request) {
+				b, _ := io.ReadAll(r.Body)
+				body = string(b)
+				rw.WriteHeader(http.StatusCreated)
+				fmt.Fprintf(rw, `{"id": 1}`)
+			})
+
+			// The failure must come first, so that the later InProgress report has a chance to overwrite it
+			reports := []status.TestReport{
+				{ScenarioName: "s1", Status: integrationteststatus.IntegrationTestStatusTestFail, IsOptional: false},
+				{ScenarioName: "s2", Status: integrationteststatus.IntegrationTestStatusInProgress},
+				{ScenarioName: "s3", Status: integrationteststatus.IntegrationTestStatusTestPassed},
+			}
+
+			statusCode, err := reporter.ReportConsolidatedStatus(context.TODO(), reports)
+			Expect(err).To(Succeed())
+			Expect(statusCode).To(Equal(http.StatusCreated))
+			Expect(body).To(ContainSubstring(`"failed"`))
+			Expect(body).To(ContainSubstring("1/3 passed"))
+		})
+
 		It("returns error when not initialized", func() {
 			uninitializedReporter := status.NewGitLabReporter(log, mockK8sClient)
 			_, err := uninitializedReporter.ReportConsolidatedStatus(context.TODO(), []status.TestReport{})
