@@ -724,6 +724,12 @@ func CreateBatchedNudgePipelineRun(
 // must never cause an unrelated PipelineRun to be started or observed as a
 // nudge delivery attempt.
 func validateBatchedNudgePipelineRun(pipelineRun *tektonv1.PipelineRun, batchID string) error {
+	// Batches created before batch identity metadata was introduced must remain
+	// observable through a controller rollout. New PipelineRuns always carry both
+	// fields; a partially labelled PipelineRun is therefore a collision, not legacy.
+	if pipelineRun.Labels[tektonconsts.NudgeTypeLabel] == "" && pipelineRun.Annotations[tektonconsts.NudgeBatchIDAnnotation] == "" {
+		return nil
+	}
 	if pipelineRun.Labels[tektonconsts.NudgeTypeLabel] != tektonconsts.NudgePipelineRunTypeValue {
 		return fmt.Errorf("expected label %q=%q", tektonconsts.NudgeTypeLabel, tektonconsts.NudgePipelineRunTypeValue)
 	}

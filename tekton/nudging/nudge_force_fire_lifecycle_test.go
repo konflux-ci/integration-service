@@ -214,12 +214,6 @@ func TestForceFireLifecycleReplacementSurvivesClearConflict(t *testing.T) {
 				t.Fatal(err)
 			}
 			latest := getForceFireConfig(t, c, nc)
-			if sameValue {
-				if latest.Spec.Actions != nil {
-					t.Fatal("did not consume unchanged action")
-				}
-				return
-			}
 			if latest.Spec.Actions == nil {
 				t.Fatal("cleared replacement action")
 			}
@@ -374,5 +368,18 @@ func TestClearForceFireReceipt(t *testing.T) {
 	}
 	if err := ClearForceFireReceipt(context.Background(), c, latest); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestClearForceFireReceiptReturnsLoadError(t *testing.T) {
+	nc, _, builder := forceFireLifecycleFixture(t)
+	c := builder.WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return apierrors.NewServiceUnavailable("nudge config unavailable")
+		},
+	}).Build()
+
+	if err := ClearForceFireReceipt(context.Background(), c, nc); err == nil {
+		t.Fatal("expected nudge config lookup error")
 	}
 }

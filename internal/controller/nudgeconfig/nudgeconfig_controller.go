@@ -82,7 +82,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return reconcile.Result{}, err
 		}
 		if forceFireResult.Disposition == nudging.ForceFireSuperseded {
-			return reconcile.Result{RequeueAfter: minBatchRequeue}, nil
+			// The replacement action is already persisted, so process it immediately.
+			return reconcile.Result{RequeueAfter: time.Nanosecond}, nil
 		}
 		switch forceFireResult.Disposition {
 		case nudging.ForceFireRejected:
@@ -129,6 +130,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	if !hadForceFire {
+		// Finish a previously interrupted action cleanup before a matching request can
+		// be replayed against its stale receipt.
+		if err := nudging.ClearForceFireReceipt(ctx, r.Client, nudgeConfig); err != nil {
+			logger.Error(err, "Failed to clear stale forceFire receipt")
+			return reconcile.Result{}, err
+		}
 		if err := nudging.ClearForceFireRejectedCondition(ctx, r.Client, nudgeConfig); err != nil {
 			logger.Error(err, "Failed to clear prior forceFire rejected condition")
 			return reconcile.Result{}, err
