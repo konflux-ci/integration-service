@@ -318,8 +318,41 @@ var _ = Describe("NudgeConfig reconciler", func() {
 		Expect(meta.FindStatusCondition(updated.Status.Conditions, v1beta2.NudgeConfigConditionForceFireIgnored)).To(BeNil())
 	})
 
+	It("returns receipt and orphan-condition read errors to trigger a retry", func() {
+		for _, failureAt := range []int{2, 3} {
+			nc := &v1beta2.NudgeConfig{ObjectMeta: metav1.ObjectMeta{Name: v1beta2.NudgeConfigSingletonName, Namespace: "default"}}
+			reads := 0
+			reconciler.Client = fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(nc).WithObjects(nc).WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					reads++
+					if reads == failureAt {
+						return errors.New("injected read failure")
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			}).Build()
+			_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(nc)})
+			Expect(err).To(MatchError(ContainSubstring("injected read failure")))
+		}
+	})
+
+	It("clears a consumed forceFire receipt after the action was already removed", func() {
+		nc := &v1beta2.NudgeConfig{ObjectMeta: metav1.ObjectMeta{Name: v1beta2.NudgeConfigSingletonName, Namespace: "default"}, Status: v1beta2.NudgeConfigStatus{ForceFireReceipt: &v1beta2.ForceFireReceipt{Request: "consumed", Disposition: string(nudging.ForceFireIgnored)}}}
+		reconciler.Client = newClient(nc)
+		_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(nc)})
+		Expect(err).NotTo(HaveOccurred())
+		current := &v1beta2.NudgeConfig{}
+		Expect(reconciler.Client.Get(ctx, client.ObjectKeyFromObject(nc), current)).To(Succeed())
+		Expect(current.Status.ForceFireReceipt).To(BeNil())
+	})
+
 	It("returns a rejected feedback persistence error without consuming the action", func() {
-		nc := &v1beta2.NudgeConfig{ObjectMeta: metav1.ObjectMeta{Name: v1beta2.NudgeConfigSingletonName, Namespace: "default"}, Spec: v1beta2.NudgeConfigSpec{Actions: &v1beta2.Actions{ForceFire: &v1beta2.ForceFireAction{Target: "missing"}}}}
+		partial := false
+		nc := &v1beta2.NudgeConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: v1beta2.NudgeConfigSingletonName, Namespace: "default"},
+			Spec:       v1beta2.NudgeConfigSpec{TargetConfig: []v1beta2.TargetConfig{{Target: "target", BatchPolicy: &v1beta2.BatchPolicy{}}}, Actions: &v1beta2.Actions{ForceFire: &v1beta2.ForceFireAction{Target: "target", IncludePartial: &partial}}},
+			Status:     v1beta2.NudgeConfigStatus{ActiveBatches: []v1beta2.ActiveBatch{{Target: "target", BatchID: "blocked", Phase: v1beta2.BatchPhaseBlocked, Failed: []v1beta2.FailedEntry{{From: "source"}}}}},
+		}
 		base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1beta2.NudgeConfig{}).WithObjects(nc)
 		patches := 0
 		reconciler.Client = base.WithInterceptorFuncs(interceptor.Funcs{SubResourcePatch: func(ctx context.Context, c client.Client, resource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
@@ -348,7 +381,7 @@ var _ = Describe("NudgeConfig reconciler", func() {
 		Expect(err).To(MatchError(ContainSubstring("feedback unavailable")))
 	})
 
-	It("returns an action clear failure after recording rejection feedback", func() {
+	It("returns an action clear failure after recording ignored feedback", func() {
 		nc := &v1beta2.NudgeConfig{ObjectMeta: metav1.ObjectMeta{Name: v1beta2.NudgeConfigSingletonName, Namespace: "default"}, Spec: v1beta2.NudgeConfigSpec{Actions: &v1beta2.Actions{ForceFire: &v1beta2.ForceFireAction{Target: "missing"}}}}
 		base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1beta2.NudgeConfig{}).WithObjects(nc)
 		reconciler.Client = base.WithInterceptorFuncs(interceptor.Funcs{Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
@@ -561,7 +594,7 @@ var _ = Describe("NudgeConfig reconciler", func() {
 			Expect(meta.FindStatusCondition(updated.Status.Conditions, v1beta2.NudgeConfigConditionForceFireRejected)).To(BeNil())
 		})
 
-		It("should clear the action and record ForceFireRejected", func() {
+		It("should clear the action and record ForceFireIgnored", func() {
 			nudgeConfig := &v1beta2.NudgeConfig{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      v1beta2.NudgeConfigSingletonName,
@@ -573,8 +606,8 @@ var _ = Describe("NudgeConfig reconciler", func() {
 					},
 				},
 				Status: v1beta2.NudgeConfigStatus{Conditions: []metav1.Condition{{
-					Type: v1beta2.NudgeConfigConditionForceFireIgnored, Status: metav1.ConditionTrue,
-					Reason: "Ignored", Message: "feedback from the previous request",
+					Type: v1beta2.NudgeConfigConditionForceFireRejected, Status: metav1.ConditionTrue,
+					Reason: "Rejected", Message: "feedback from the previous request",
 				}}},
 			}
 			reconciler.Client = newClient(nudgeConfig)
@@ -586,10 +619,10 @@ var _ = Describe("NudgeConfig reconciler", func() {
 			updated := &v1beta2.NudgeConfig{}
 			Expect(reconciler.Client.Get(ctx, client.ObjectKeyFromObject(nudgeConfig), updated)).To(Succeed())
 			Expect(updated.Spec.Actions).To(BeNil())
-			cond := meta.FindStatusCondition(updated.Status.Conditions, v1beta2.NudgeConfigConditionForceFireRejected)
+			cond := meta.FindStatusCondition(updated.Status.Conditions, v1beta2.NudgeConfigConditionForceFireIgnored)
 			Expect(cond).NotTo(BeNil())
 			Expect(cond.Status).To(Equal(metav1.ConditionTrue))
-			priorFeedback := meta.FindStatusCondition(updated.Status.Conditions, v1beta2.NudgeConfigConditionForceFireIgnored)
+			priorFeedback := meta.FindStatusCondition(updated.Status.Conditions, v1beta2.NudgeConfigConditionForceFireRejected)
 			Expect(priorFeedback).NotTo(BeNil())
 			Expect(priorFeedback.Message).To(Equal("feedback from the previous request"))
 		})

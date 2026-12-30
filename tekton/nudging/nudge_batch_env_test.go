@@ -752,6 +752,9 @@ var _ = Describe("Nudge batch client operations", func() {
 			}
 			c := newClient(nudgeConfig)
 			Expect(ProcessForceFireAction(ctx, c, nudgeConfig)).To(MatchError(ContainSubstring("no force-fireable batch")))
+			result, err := ProcessForceFireActionResult(ctx, c, nudgeConfig)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.Disposition).To(Equal(ForceFireIgnored))
 		})
 
 		It("should reject forceFire on a blocked batch when includePartial is false", func() {

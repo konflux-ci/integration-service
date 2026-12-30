@@ -44,6 +44,9 @@ const NudgeConfigConditionForceFireRejected = "ForceFireRejected"
 // NudgeConfigConditionForceFireIgnored is set when spec.actions.forceFire is ignored (e.g. batch already firing).
 const NudgeConfigConditionForceFireIgnored = "ForceFireIgnored"
 
+// NudgeConfigConditionOrphanedTargetConfig identifies target configuration without an incoming nudge.
+const NudgeConfigConditionOrphanedTargetConfig = "OrphanedTargetConfig"
+
 // NudgeConfigConditionBatchBlocked is set while any active batch is in Blocked phase (ADR 0072).
 const NudgeConfigConditionBatchBlocked = "BatchBlocked"
 
@@ -579,6 +582,7 @@ type NudgeConfigStatus struct {
 	// - BatchDefaultsSupported: False with reason NotImplemented when spec.batchDefaults is set but not yet applied.
 	//   The validating webhook also warns on create/update when batchDefaults is present.
 	// - BatchBlocked: True while any active batch is in Blocked phase under failurePolicy Block (ADR 0072).
+	// - OrphanedTargetConfig: True when a target configuration has no incoming nudge.
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 

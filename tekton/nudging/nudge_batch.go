@@ -183,7 +183,7 @@ func ProcessForceFireActionResult(ctx context.Context, c client.Client, nudgeCon
 					if isBatchCompletedForTarget(latest.Status.ActiveBatches, action.Target) {
 						setReceiptResult(receipt, ForceFireResult{Disposition: ForceFireIgnored, Message: fmt.Sprintf("batch for target %q is already completed", action.Target)})
 					} else {
-						setReceiptResult(receipt, ForceFireResult{Disposition: ForceFireRejected, Message: fmt.Sprintf("no force-fireable batch for target %q", action.Target)})
+						setReceiptResult(receipt, ForceFireResult{Disposition: ForceFireIgnored, Message: fmt.Sprintf("no force-fireable batch for target %q", action.Target)})
 					}
 				} else if err := validateForceFireBatch(batch, includePartial); err != nil {
 					setReceiptResult(receipt, ForceFireResult{Disposition: ForceFireRejected, Message: err.Error()})

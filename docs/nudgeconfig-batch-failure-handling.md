@@ -31,7 +31,7 @@ flowchart LR
     Y -->|no| X
     FF[forceFire action] --> CL[Claim request with receipt]
     CL -->|eligible batch| R
-    CL -->|invalid, completed, or expired batch| IG[Rejected or Ignored receipt]
+    CL -->|strict rejection or ineligible batch| IG[Rejected or Ignored receipt]
     X -->|forceFire eligible| MR[Increment manualRecoveryGeneration\nreset delivery retry budgets]
     MR --> R
 ```
@@ -122,3 +122,57 @@ prevents a late drain from overwriting a newer immediate update. A failed drain
 must be investigated and recovered before those immediate deliveries proceed.
 If a policy is re-added after a drain is reserved, the reserved delivery still
 completes under its original identity.
+
+## Inspect and recover a batch
+
+Use a test tenant and preserve its existing NudgeConfig fields when issuing an
+operation. Set `NS` to the tenant namespace and `TARGET` to the affected target:
+
+```bash
+kubectl get nudgeconfig nudge-config -n "$NS" -o json | jq \
+  --arg target "$TARGET" '{conditions: .status.conditions, action: .spec.actions, receipt: .status.forceFireReceipt, batches: [.status.activeBatches[]? | select(.target == $target)]}'
+```
+
+For `Blocked`, inspect `failed[].from`, `failed[].buildPipelineRun`, and
+`failed[].reason`, then inspect the source build and repair it. A later
+successful build for that source removes its failure. Once all failures clear,
+the batch returns to `Accumulating`; confirm the new digest and eventual target
+update. `BatchBlocked` summarizes all blocked targets, so examine each batch
+rather than assuming the condition applies to every target.
+
+`OrphanedTargetConfig` lists configured targets without an incoming nudge edge;
+connect the missing edges or remove the unused target configuration to clear it.
+A force-fire for a target without a matching eligible batch is ignored.
+
+To explicitly deliver successful sources despite failed ones, request a
+partial force-fire. This is a one-shot action; do not overwrite another pending
+operation. `includePartial` defaults to true, but the example makes the choice
+explicit:
+
+```bash
+kubectl patch nudgeconfig nudge-config -n "$NS" --type=merge \
+  -p "{\"spec\":{\"actions\":{\"forceFire\":{\"target\":\"$TARGET\",\"includePartial\":true}}}}"
+```
+
+Set `includePartial` to `false` for strict behavior: a batch with failed sources
+is rejected instead of delivering only successes. Inspect `ForceFireRejected` or
+`ForceFireIgnored` promptly after the action clears; these conditions are
+transient. A batch with no eligible successes cannot deliver an empty payload.
+
+For `Failed`, distinguish source failures in `failed[]` from delivery failures:
+inspect `message`, `creationRetryCount`, `retryCount`, and `nudgePipelineRun`.
+Read the named PipelineRun's status and task logs if it exists; creation errors
+may leave no run. Correct credentials, source failures, or the underlying
+Renovate error before requesting a force-fire. A manual recovery of an eligible
+failed batch increments `manualRecoveryGeneration` and starts a new delivery
+attempt. Confirm the new PipelineRun's batch ID and source digest annotations,
+its successful completion, and the actual target repository update or pull
+request. A patched PipelineRun status proves only state-machine behavior, not
+that Renovate updated the target.
+
+For reproducible cluster evidence, record the NudgeConfig status and conditions,
+source build names and outcomes, batch ID, delivery PipelineRun and its logs,
+and the target commit or pull request. Exercise Block and repair, partial
+force-fire, strict rejection, and manual delivery recovery independently. Do not
+remove a batch policy as a recovery shortcut while the policy-removal drain is
+not available in the deployed controller.

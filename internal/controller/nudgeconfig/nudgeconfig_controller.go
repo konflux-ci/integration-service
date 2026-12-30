@@ -140,12 +140,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 					logger.Error(err, "Failed to clear processed nudge config actions")
 					return reconcile.Result{}, err
 				}
-				if err := nudging.ClearForceFireReceipt(ctx, r.Client, nudgeConfig); err != nil {
-					logger.Error(err, "Failed to clear processed forceFire receipt")
-					return reconcile.Result{}, err
-				}
 			}
 		}
+	}
+
+	// The action may already have been cleared before a restart or before the
+	// cache observed the clear. The helper retains receipts while any action exists.
+	if err := nudging.ClearForceFireReceipt(ctx, r.Client, nudgeConfig); err != nil {
+		logger.Error(err, "Failed to clear processed forceFire receipt")
+		return reconcile.Result{}, err
+	}
+
+	if err := nudging.SyncOrphanedTargetConfigCondition(ctx, r.Client, nudgeConfig); err != nil {
+		logger.Error(err, "Failed to sync orphaned target configuration condition")
+		return reconcile.Result{}, err
 	}
 
 	if err := nudging.SyncBatchBlockedCondition(ctx, r.Client, nudgeConfig); err != nil {
