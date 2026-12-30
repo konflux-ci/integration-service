@@ -74,6 +74,40 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return reconcile.Result{}, err
 	}
 
+	// Reserve removed-policy work before an action can create a delivery. The
+	// reservation is persisted first, so a crash cannot change its payload.
+	unreservedActionTarget := false
+	if nudgeConfig.Spec.Actions != nil && nudgeConfig.Spec.Actions.ForceFire != nil {
+		target := nudgeConfig.Spec.Actions.ForceFire.Target
+		if !nudgeConfig.Spec.IsTargetBatched(target) {
+			failedDrain := false
+			for _, batch := range nudgeConfig.Status.ActiveBatches {
+				if batch.Target != target {
+					continue
+				}
+				if batch.Phase == v1beta2.BatchPhaseFailed {
+					failedDrain = true
+				}
+				if batch.Phase == v1beta2.BatchPhaseAccumulating || batch.Phase == v1beta2.BatchPhaseBlocked {
+					unreservedActionTarget = true
+				}
+			}
+			// A failed older delivery must remain manually recoverable even
+			// when a later accepting slot exists.
+			if failedDrain {
+				unreservedActionTarget = false
+			}
+		}
+	}
+	drainErr := nudging.ProcessRemovedBatchPolicies(ctx, r.Client, nudgeConfig)
+	if drainErr != nil {
+		logger.Error(drainErr, "Failed to drain batches with removed policy")
+	}
+	if unreservedActionTarget {
+		// Let the cache observe the reservation before interpreting the action.
+		return reconcile.Result{RequeueAfter: minBatchRequeue}, drainErr
+	}
+
 	hadForceFire := nudgeConfig.Spec.Actions != nil && nudgeConfig.Spec.Actions.ForceFire != nil
 	forceFireSuperseded := false
 	if hadForceFire {
@@ -143,6 +177,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			logger.Error(err, "Failed to clear prior forceFire ignored condition")
 			return reconcile.Result{}, err
 		}
+	}
+	if drainErr != nil {
+		return reconcile.Result{}, drainErr
 	}
 	if err := r.Get(ctx, req.NamespacedName, nudgeConfig); err != nil {
 		return reconcile.Result{}, err

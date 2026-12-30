@@ -365,6 +365,12 @@ spec:
                         delivery attempts.
                       format: int32
                       type: integer
+                    drainPending:
+                      description: |-
+                        DrainPending records that policy-removal delivery was reserved before the
+                        PipelineRun was created. It preserves the selected payload and identity
+                        across API failures and controller restarts.
+                      type: boolean
                     failed:
                       description: Failed is the list of build events that could not
                         be accumulated into this batch.

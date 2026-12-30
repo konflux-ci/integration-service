@@ -380,7 +380,8 @@ func ProcessDueNudgeBatches(ctx context.Context, c client.Client, nudgeConfig *v
 
 		for i := range latest.Status.ActiveBatches {
 			batch := &latest.Status.ActiveBatches[i]
-			if batch.Phase != v1beta2.BatchPhaseAccumulating {
+			if batch.Phase != v1beta2.BatchPhaseAccumulating || !latest.Spec.IsTargetBatched(batch.Target) {
+				// Removed-policy work must use the durable drain reservation.
 				continue
 			}
 			if !batchTimerExpired(batch, now) {
@@ -444,7 +445,7 @@ func ProcessFiringNudgeBatchesWithReader(ctx context.Context, c client.Client, r
 
 		for i := range latest.Status.ActiveBatches {
 			batch := &latest.Status.ActiveBatches[i]
-			if batch.Phase != v1beta2.BatchPhaseFiring || batch.NudgePipelineRun == "" {
+			if batch.Phase != v1beta2.BatchPhaseFiring || batch.NudgePipelineRun == "" || batch.DrainPending {
 				continue
 			}
 			plr := &tektonv1.PipelineRun{}
@@ -579,7 +580,16 @@ func PruneTerminalBatches(ctx context.Context, c client.Client, nudgeConfig *v1b
 		}
 		original := latest.DeepCopy()
 		now := time.Now()
-		filtered := FilterExpiredTerminalBatches(latest.Status.ActiveBatches, now)
+		filtered := make([]v1beta2.ActiveBatch, 0, len(latest.Status.ActiveBatches))
+		for _, batch := range latest.Status.ActiveBatches {
+			// A failed drain retains the captured content until an operator can
+			// investigate or recover it, even after the usual terminal TTL.
+			if batch.Phase == v1beta2.BatchPhaseFailed && !latest.Spec.IsTargetBatched(batch.Target) {
+				filtered = append(filtered, batch)
+				continue
+			}
+			filtered = append(filtered, FilterExpiredTerminalBatches([]v1beta2.ActiveBatch{batch}, now)...)
+		}
 		if len(filtered) == len(latest.Status.ActiveBatches) {
 			return nil
 		}
@@ -937,7 +947,7 @@ func maybeFireDueBatchAfterCapture(
 	failurePolicy v1beta2.FailurePolicyType,
 	now time.Time,
 ) {
-	if batch.Phase != v1beta2.BatchPhaseAccumulating || len(eligibleAccumulatedEntries(batch)) == 0 {
+	if batch.Phase != v1beta2.BatchPhaseAccumulating || !nc.Spec.IsTargetBatched(batch.Target) || len(eligibleAccumulatedEntries(batch)) == 0 {
 		return
 	}
 	if !BatchAllowsScheduledFire(batch, failurePolicy) {
@@ -970,6 +980,11 @@ func recordBuildPLRForBatchedNudge(
 		if err := c.Get(ctx, types.NamespacedName{Name: nudgeConfig.Name, Namespace: nudgeConfig.Namespace}, latest); err != nil {
 			return err
 		}
+		// A policy change during a conflict retry must be reclassified by the
+		// caller, not recorded against the stale batching decision.
+		if nudgeConfig.UID != "" && (nudgeConfig.UID != latest.UID || nudgeConfig.Generation != latest.Generation) {
+			return fmt.Errorf("NudgeConfig changed while recording batch for target %q", targetName)
+		}
 		original := latest.DeepCopy()
 
 		now := metav1.Now()
@@ -980,6 +995,10 @@ func recordBuildPLRForBatchedNudge(
 		batchIdx, _, batches := findOrCreateAcceptingBatch(latest.Status.ActiveBatches, targetName, now, maxWait, firingReplayMatch)
 		latest.Status.ActiveBatches = batches
 		batch := &latest.Status.ActiveBatches[batchIdx]
+		if batch.Phase == v1beta2.BatchPhaseFiring && batch.DrainPending {
+			// An idempotent capture replay must not alter a reserved drain payload.
+			return nil
+		}
 
 		upsertAccumulatedEntry(batch, accumulatedEntryFromBuild(buildPLR, buildResult, now))
 		finishSuccessfulSourceCapture(ctx, c, latest, batch, buildResult.SourceComponentName, targetName, now)
@@ -1001,6 +1020,11 @@ func recordSuccessForBatchedNudge(
 		if err := c.Get(ctx, types.NamespacedName{Name: nudgeConfig.Name, Namespace: nudgeConfig.Namespace}, latest); err != nil {
 			return err
 		}
+		// A policy change during a conflict retry must be reclassified by the
+		// caller, not recorded against the stale batching decision.
+		if nudgeConfig.UID != "" && (nudgeConfig.UID != latest.UID || nudgeConfig.Generation != latest.Generation) {
+			return fmt.Errorf("NudgeConfig changed while recording batch for target %q", targetName)
+		}
 		original := latest.DeepCopy()
 
 		now := metav1.Now()
@@ -1011,6 +1035,9 @@ func recordSuccessForBatchedNudge(
 		batchIdx, _, batches := findOrCreateAcceptingBatch(latest.Status.ActiveBatches, targetName, now, maxWait, firingReplayMatch)
 		latest.Status.ActiveBatches = batches
 		batch := &latest.Status.ActiveBatches[batchIdx]
+		if batch.Phase == v1beta2.BatchPhaseFiring && batch.DrainPending {
+			return nil
+		}
 
 		for _, entry := range batch.Accumulated {
 			if entry.From == sourceComponent &&
@@ -1048,6 +1075,11 @@ func recordFailureForBatchedNudge(
 		latest := &v1beta2.NudgeConfig{}
 		if err := c.Get(ctx, types.NamespacedName{Name: nudgeConfig.Name, Namespace: nudgeConfig.Namespace}, latest); err != nil {
 			return err
+		}
+		// A policy change during a conflict retry must be reclassified by the
+		// caller, not recorded against the stale batching decision.
+		if nudgeConfig.UID != "" && (nudgeConfig.UID != latest.UID || nudgeConfig.Generation != latest.Generation) {
+			return fmt.Errorf("NudgeConfig changed while recording batch for target %q", targetName)
 		}
 		original := latest.DeepCopy()
 

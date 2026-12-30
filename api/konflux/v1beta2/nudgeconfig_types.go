@@ -558,6 +558,12 @@ type ActiveBatch struct {
 	// +optional
 	ManualRecoveryGeneration int32 `json:"manualRecoveryGeneration,omitempty"`
 
+	// DrainPending records that policy-removal delivery was reserved before the
+	// PipelineRun was created. It preserves the selected payload and identity
+	// across API failures and controller restarts.
+	// +optional
+	DrainPending bool `json:"drainPending,omitempty"`
+
 	// CreationRetryCount is the number of retryable failures before the batch nudge
 	// PipelineRun was created. It is separate from RetryCount, which tracks completed
 	// delivery attempts.

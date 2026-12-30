@@ -58,12 +58,41 @@ var _ = Describe("NudgeConfig reconciler", func() {
 	})
 
 	newClient := func(objects ...client.Object) client.Client {
+		// These tests exercise normal configured batches. Explicitly opt their
+		// targets into batching so they are not interpreted as policy removals.
+		for _, obj := range objects {
+			if nc, ok := obj.(*v1beta2.NudgeConfig); ok {
+				for _, batch := range nc.Status.ActiveBatches {
+					if !nc.Spec.IsTargetBatched(batch.Target) {
+						nc.Spec.TargetConfig = append(nc.Spec.TargetConfig, v1beta2.TargetConfig{Target: batch.Target, BatchPolicy: &v1beta2.BatchPolicy{}})
+					}
+				}
+			}
+		}
 		builder := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1beta2.NudgeConfig{})
 		if len(objects) > 0 {
 			builder = builder.WithObjects(objects...)
 		}
 		return builder.Build()
 	}
+
+	It("reserves a removed-policy batch before handling a simultaneous force-fire", func() {
+		now := metav1.Now()
+		nc := &v1beta2.NudgeConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: v1beta2.NudgeConfigSingletonName, Namespace: "default"},
+			Spec:       v1beta2.NudgeConfigSpec{Actions: &v1beta2.Actions{ForceFire: &v1beta2.ForceFireAction{Target: "bundle"}}},
+			Status:     v1beta2.NudgeConfigStatus{ActiveBatches: []v1beta2.ActiveBatch{{Target: "bundle", BatchID: "drain", Phase: v1beta2.BatchPhaseBlocked, CreatedAt: now, HardDeadline: metav1.NewTime(now.Add(time.Hour)), Accumulated: []v1beta2.AccumulatedEntry{{From: "source", BuildPipelineRun: "build", ImageDigest: "sha256:abc", CapturedAt: now}}}}},
+		}
+		reconciler.Client = fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(nc).WithObjects(nc).Build()
+		result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(nc)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(minBatchRequeue))
+		current := &v1beta2.NudgeConfig{}
+		Expect(reconciler.Client.Get(ctx, client.ObjectKeyFromObject(nc), current)).To(Succeed())
+		Expect(current.Status.ActiveBatches[0].Phase).To(Equal(v1beta2.BatchPhaseFiring))
+		Expect(current.Status.ActiveBatches[0].DrainPending).To(BeTrue())
+		Expect(current.Spec.Actions.ForceFire).NotTo(BeNil())
+	})
 
 	Context("When the NudgeConfig does not exist", func() {
 		It("should complete without error", func() {
@@ -358,7 +387,7 @@ var _ = Describe("NudgeConfig reconciler", func() {
 					}
 					if _, ok := obj.(*v1beta2.NudgeConfig); ok {
 						getCount++
-						if getCount == 2 {
+						if getCount == 3 {
 							obj.(*v1beta2.NudgeConfig).UID = "replacement"
 						}
 					}
@@ -471,7 +500,7 @@ var _ = Describe("NudgeConfig reconciler", func() {
 			batchID := "receipt-cleanup"
 			nudgeConfig := &v1beta2.NudgeConfig{
 				ObjectMeta: metav1.ObjectMeta{Name: v1beta2.NudgeConfigSingletonName, Namespace: "default"},
-				Spec:       v1beta2.NudgeConfigSpec{Actions: &v1beta2.Actions{ForceFire: &v1beta2.ForceFireAction{Target: "bundle"}}},
+				Spec:       v1beta2.NudgeConfigSpec{TargetConfig: []v1beta2.TargetConfig{{Target: "bundle", BatchPolicy: &v1beta2.BatchPolicy{}}}, Actions: &v1beta2.Actions{ForceFire: &v1beta2.ForceFireAction{Target: "bundle"}}},
 				Status: v1beta2.NudgeConfigStatus{ActiveBatches: []v1beta2.ActiveBatch{{
 					Target: "bundle", BatchID: batchID, Phase: v1beta2.BatchPhaseAccumulating, CreatedAt: now,
 					HardDeadline: metav1.NewTime(now.Add(time.Hour)),

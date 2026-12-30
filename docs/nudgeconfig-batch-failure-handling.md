@@ -97,3 +97,28 @@ sources, including when status contains legacy or overlapping entries.
   completion tracking; [#1815](https://github.com/konflux-ci/integration-service/pull/1815),
   cleanup; and [#1816](https://github.com/konflux-ci/integration-service/pull/1816),
   restart recovery.
+
+## Removing a batch policy
+
+Removing a target's `batchPolicy` or its `targetConfig` entry stops new build
+completions from entering that target's batch. The controller drains captured
+work immediately, bypassing `Block` for eligible successful sources; failed
+sources are excluded. A batch with no eligible successes is removed without
+creating an empty PipelineRun.
+
+Before creating the drain PipelineRun, the controller persists `Firing`, the
+planned PipelineRun name, and `drainPending: true`. A restart or uncertain API
+response retries the same identity and payload. Once creation succeeds, the
+controller clears `drainPending` and tracks the PipelineRun normally. It
+removes the batch only after successful delivery. If creation keeps failing,
+inspect controller logs and repair the cause; the reservation remains in status
+for retry. Exhausted or otherwise failed deliveries remain in status for manual
+recovery, including beyond the usual terminal-batch retention period.
+
+New completions use the immediate nudge path, but their PipelineRuns wait for
+older removed-policy work for the same target to succeed and be cleaned up.
+The build PipelineRun's nudge finalizer remains while it waits. This ordering
+prevents a late drain from overwriting a newer immediate update. A failed drain
+must be investigated and recovered before those immediate deliveries proceed.
+If a policy is re-added after a drain is reserved, the reserved delivery still
+completes under its original identity.
