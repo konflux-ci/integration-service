@@ -4923,6 +4923,93 @@ var _ = Describe("Pipeline Adapter", Ordered, func() {
 				}, time.Second*5).Should(Succeed())
 			})
 
+			It("waits for a removed-policy drain before creating the immediate delivery", func() {
+				originalImage := hasComp.Spec.ContainerImage
+				hasComp.Spec.ContainerImage = SampleImageWithoutDigest + ":latest"
+				Expect(k8sClient.Update(ctx, hasComp)).To(Succeed())
+				DeferCleanup(func() { hasComp.Spec.ContainerImage = originalImage; _ = k8sClient.Update(ctx, hasComp) })
+				waitForCachedNudgeInputs()
+				nc := nudgeConfigForTarget(nil)
+				nc.Status.ActiveBatches = []v1beta2.ActiveBatch{{Target: hasComp2.Name, BatchID: "draining", Phase: v1beta2.BatchPhaseFiring}}
+				staleConfig := nc.DeepCopy()
+				staleConfig.Status.ActiveBatches = nil
+				for _, phase := range []v1beta2.BatchPhase{v1beta2.BatchPhaseFiring, v1beta2.BatchPhaseFailed} {
+					nc.Status.ActiveBatches[0].Phase = phase
+					adapter = NewAdapter(ctx, makePushPLR(), hasComp.Name, &[]v1beta2.ComponentGroup{*hasCompGroup}, logger, loader.NewLoader(), k8sClient)
+					adapter.context = toolkit.GetMockedContext(ctx, []toolkit.MockData{{ContextKey: loader.NudgeConfigContextKey, Resource: staleConfig}})
+					adapter.apiReader = fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(nc.DeepCopy()).Build()
+					result, err := adapter.EnsureNudgePipelineRunsExist()
+					Expect(err).NotTo(HaveOccurred())
+					Expect(result.RequeueDelay).To(Equal(nudgeDrainRetryDelay))
+					var runs tektonv1.PipelineRunList
+					Expect(k8sClient.List(ctx, &runs, client.InNamespace("default"), client.MatchingLabels{tektonconsts.NudgeTypeLabel: tektonconsts.NudgePipelineRunTypeValue})).To(Succeed())
+					Expect(runs.Items).To(BeEmpty())
+				}
+				Eventually(func(g Gomega) {
+					stored := &tektonv1.PipelineRun{}
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(buildPipelineRun), stored)).To(Succeed())
+					g.Expect(stored.Finalizers).To(ContainElement(helpers.NudgePipelineRunFinalizer))
+					g.Expect(stored.Annotations).NotTo(HaveKey(tektonconsts.NudgeProcessedAnnotation))
+				}, time.Second*5).Should(Succeed())
+				nc.Status.ActiveBatches = nil
+				adapter = NewAdapter(ctx, makePushPLR(), hasComp.Name, &[]v1beta2.ComponentGroup{*hasCompGroup}, logger, loader.NewLoader(), k8sClient)
+				adapter.context = toolkit.GetMockedContext(ctx, []toolkit.MockData{{ContextKey: loader.NudgeConfigContextKey, Resource: staleConfig}})
+				adapter.apiReader = fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(nc.DeepCopy()).Build()
+				result, err := adapter.EnsureNudgePipelineRunsExist()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result.RequeueRequest).To(BeFalse())
+				Eventually(func(g Gomega) {
+					var runs tektonv1.PipelineRunList
+					g.Expect(k8sClient.List(ctx, &runs, client.InNamespace("default"), client.MatchingLabels{tektonconsts.NudgeTypeLabel: tektonconsts.NudgePipelineRunTypeValue})).To(Succeed())
+					g.Expect(runs.Items).To(HaveLen(1))
+				}, time.Second*5).Should(Succeed())
+			})
+
+			It("requeues if the authoritative NudgeConfig changes or becomes unavailable", func() {
+				DeferCleanup(func() {
+					Eventually(func() error {
+						stored := &tektonv1.PipelineRun{}
+						if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(buildPipelineRun), stored); err != nil {
+							return err
+						}
+						return helpers.RemoveFinalizerFromPipelineRun(ctx, k8sClient, logger, stored, helpers.NudgePipelineRunFinalizer)
+					}, time.Second*5).Should(Succeed())
+				})
+				originalImage := hasComp.Spec.ContainerImage
+				hasComp.Spec.ContainerImage = SampleImageWithoutDigest + ":latest"
+				Expect(k8sClient.Update(ctx, hasComp)).To(Succeed())
+				DeferCleanup(func() { hasComp.Spec.ContainerImage = originalImage; _ = k8sClient.Update(ctx, hasComp) })
+				waitForCachedNudgeInputs()
+				for _, unavailable := range []bool{false, true} {
+					nc := nudgeConfigForTarget(nil)
+					base := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(nc).Build()
+					reads := 0
+					reader := interceptor.NewClient(base, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						reads++
+						if reads == 2 && unavailable {
+							return errors.New("NudgeConfig unavailable")
+						}
+						if err := c.Get(ctx, key, obj, opts...); err != nil {
+							return err
+						}
+						if reads == 2 {
+							obj.(*v1beta2.NudgeConfig).Generation++
+						}
+						return nil
+					}})
+					adapter = NewAdapter(ctx, makePushPLR(), hasComp.Name, &[]v1beta2.ComponentGroup{*hasCompGroup}, logger, loader.NewLoader(), k8sClient)
+					adapter.apiReader = reader
+					result, err := adapter.EnsureNudgePipelineRunsExist()
+					Expect(result.RequeueRequest).To(BeTrue())
+					if unavailable {
+						Expect(err).To(MatchError(ContainSubstring("NudgeConfig unavailable")))
+					} else {
+						Expect(err).NotTo(HaveOccurred())
+						Expect(result.RequeueDelay).To(Equal(nudgeDrainRetryDelay))
+					}
+				}
+			})
+
 			It("creates a Renovate PLR when the target has no batchPolicy", func() {
 				pushPLR := makePushPLR()
 
