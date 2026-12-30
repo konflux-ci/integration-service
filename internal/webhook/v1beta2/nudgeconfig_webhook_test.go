@@ -651,6 +651,36 @@ var _ = Describe("NudgeConfig webhook - component existence", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(warnings).To(BeEmpty())
 		})
+
+		It("admits forceFire with default and explicit includePartial values", func() {
+			nc := newNudgeConfig(ns.Name, nil)
+			nc.Spec.TargetConfig = []konfluxv1beta2.TargetConfig{
+				{Target: "bundle", BatchPolicy: &konfluxv1beta2.BatchPolicy{}},
+			}
+			nc.Spec.Actions = &konfluxv1beta2.Actions{
+				ForceFire: &konfluxv1beta2.ForceFireAction{Target: "bundle"},
+			}
+
+			Expect(k8sClient.Create(ctx, nc)).To(Succeed())
+			admitted := &konfluxv1beta2.NudgeConfig{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(nc), admitted)).To(Succeed())
+			Expect(admitted.Spec.Actions).NotTo(BeNil())
+			Expect(admitted.Spec.Actions.ForceFire).NotTo(BeNil())
+			Expect(admitted.Spec.Actions.ForceFire.Target).To(Equal("bundle"))
+			Expect(admitted.Spec.Actions.ForceFire.IncludePartial).NotTo(BeNil())
+			Expect(*admitted.Spec.Actions.ForceFire.IncludePartial).To(BeTrue())
+
+			includePartial := false
+			admitted.Spec.Actions.ForceFire.IncludePartial = &includePartial
+			Expect(k8sClient.Update(ctx, admitted)).To(Succeed())
+			updated := &konfluxv1beta2.NudgeConfig{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(nc), updated)).To(Succeed())
+			Expect(updated.Spec.Actions).NotTo(BeNil())
+			Expect(updated.Spec.Actions.ForceFire).NotTo(BeNil())
+			Expect(updated.Spec.Actions.ForceFire.Target).To(Equal("bundle"))
+			Expect(updated.Spec.Actions.ForceFire.IncludePartial).NotTo(BeNil())
+			Expect(*updated.Spec.Actions.ForceFire.IncludePartial).To(BeFalse())
+		})
 	})
 
 	When("deleting a NudgeConfig", func() {

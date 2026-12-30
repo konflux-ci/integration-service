@@ -706,12 +706,37 @@ func CreateBatchedNudgePipelineRun(
 	if err != nil {
 		return "", fmt.Errorf("creating or loading batched nudge PipelineRun %s: %w", name, err)
 	}
+	if !created {
+		if err := validateBatchedNudgePipelineRun(persisted, batchID); err != nil {
+			return "", fmt.Errorf("refusing to adopt batched nudge PipelineRun %s: %w", name, err)
+		}
+	}
 	if err := createNudgeSupportObjectsOrCancel(ctx, c, persisted, secret, configMap, caConfigMap); err != nil {
 		return "", err
 	}
 
 	log.Info("batched nudge PipelineRun created", "name", persisted.Name, "sources", len(entries), "batchId", batchID, "adopted", !created)
 	return name, nil
+}
+
+// validateBatchedNudgePipelineRun confirms that a deterministically named
+// PipelineRun belongs to the batch that is trying to adopt it. A name collision
+// must never cause an unrelated PipelineRun to be started or observed as a
+// nudge delivery attempt.
+func validateBatchedNudgePipelineRun(pipelineRun *tektonv1.PipelineRun, batchID string) error {
+	// Batches created before batch identity metadata was introduced must remain
+	// observable through a controller rollout. New PipelineRuns always carry both
+	// fields; a partially labelled PipelineRun is therefore a collision, not legacy.
+	if pipelineRun.Labels[tektonconsts.NudgeTypeLabel] == "" && pipelineRun.Annotations[tektonconsts.NudgeBatchIDAnnotation] == "" {
+		return nil
+	}
+	if pipelineRun.Labels[tektonconsts.NudgeTypeLabel] != tektonconsts.NudgePipelineRunTypeValue {
+		return fmt.Errorf("expected label %q=%q", tektonconsts.NudgeTypeLabel, tektonconsts.NudgePipelineRunTypeValue)
+	}
+	if pipelineRun.Annotations[tektonconsts.NudgeBatchIDAnnotation] != batchID {
+		return fmt.Errorf("expected annotation %q=%q", tektonconsts.NudgeBatchIDAnnotation, batchID)
+	}
+	return nil
 }
 
 // BatchedNudgePipelineRunName returns the Tekton PipelineRun name for a fired nudge batch.

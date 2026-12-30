@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/konflux-ci/integration-service/api/v1beta2"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -90,5 +91,28 @@ func TestEmptyBatchesCannotFireOrRetry(t *testing.T) {
 	}
 	if err := retryFiringBatch(context.Background(), c, nc, batch); err == nil || !strings.Contains(err.Error(), "cannot retry empty batch") {
 		t.Fatalf("retryFiringBatch error = %v, want empty-batch error", err)
+	}
+}
+
+func TestReconcilePipelineRunOutcomeUnknownCondition(t *testing.T) {
+	nudgeConfig := &v1beta2.NudgeConfig{}
+	now := metav1.Now()
+
+	if !reconcilePipelineRunOutcomeUnknownCondition(nudgeConfig, []string{"nudge-a", "nudge-b"}, now) {
+		t.Fatal("expected condition to be added")
+	}
+	condition := meta.FindStatusCondition(nudgeConfig.Status.Conditions, v1beta2.NudgeConfigConditionPipelineRunOutcomeUnknown)
+	if condition == nil || condition.Status != metav1.ConditionTrue || condition.Reason != "PipelineRunMissing" {
+		t.Fatalf("unexpected unknown-outcome condition: %+v", condition)
+	}
+
+	if reconcilePipelineRunOutcomeUnknownCondition(nudgeConfig, []string{"nudge-a", "nudge-b"}, now) {
+		t.Fatal("expected unchanged condition to avoid a status patch")
+	}
+	if !reconcilePipelineRunOutcomeUnknownCondition(nudgeConfig, nil, now) {
+		t.Fatal("expected condition to be removed when no outcomes are unknown")
+	}
+	if meta.FindStatusCondition(nudgeConfig.Status.Conditions, v1beta2.NudgeConfigConditionPipelineRunOutcomeUnknown) != nil {
+		t.Fatal("unknown-outcome condition was not removed")
 	}
 }

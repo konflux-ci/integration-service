@@ -19,22 +19,23 @@ package v1beta2
 import konfluxv1beta2 "github.com/konflux-ci/integration-service/api/konflux/v1beta2"
 
 const (
-	NudgeConfigSingletonName              = konfluxv1beta2.NudgeConfigSingletonName
-	NudgeModeImmediate                    = konfluxv1beta2.NudgeModeImmediate
-	NudgeModeValidated                    = konfluxv1beta2.NudgeModeValidated
-	FailurePolicyBlock                    = konfluxv1beta2.FailurePolicyBlock
-	FailurePolicyProceedWithPartial       = konfluxv1beta2.FailurePolicyProceedWithPartial
-	DefaultBatchDebounceTimeout           = konfluxv1beta2.DefaultBatchDebounceTimeout
-	DefaultBatchMaxWaitTime               = konfluxv1beta2.DefaultBatchMaxWaitTime
-	DefaultBatchFailurePolicy             = konfluxv1beta2.DefaultBatchFailurePolicy
-	NudgeConfigConditionForceFireRejected = konfluxv1beta2.NudgeConfigConditionForceFireRejected
-	NudgeConfigConditionForceFireIgnored  = konfluxv1beta2.NudgeConfigConditionForceFireIgnored
-	NudgeConfigConditionBatchBlocked      = konfluxv1beta2.NudgeConfigConditionBatchBlocked
-	BatchPhaseAccumulating                = konfluxv1beta2.BatchPhaseAccumulating
-	BatchPhaseBlocked                     = konfluxv1beta2.BatchPhaseBlocked
-	BatchPhaseFiring                      = konfluxv1beta2.BatchPhaseFiring
-	BatchPhaseFailed                      = konfluxv1beta2.BatchPhaseFailed
-	BatchPhaseCompleted                   = konfluxv1beta2.BatchPhaseCompleted
+	NudgeConfigSingletonName                      = konfluxv1beta2.NudgeConfigSingletonName
+	NudgeModeImmediate                            = konfluxv1beta2.NudgeModeImmediate
+	NudgeModeValidated                            = konfluxv1beta2.NudgeModeValidated
+	FailurePolicyBlock                            = konfluxv1beta2.FailurePolicyBlock
+	FailurePolicyProceedWithPartial               = konfluxv1beta2.FailurePolicyProceedWithPartial
+	DefaultBatchDebounceTimeout                   = konfluxv1beta2.DefaultBatchDebounceTimeout
+	DefaultBatchMaxWaitTime                       = konfluxv1beta2.DefaultBatchMaxWaitTime
+	DefaultBatchFailurePolicy                     = konfluxv1beta2.DefaultBatchFailurePolicy
+	NudgeConfigConditionForceFireRejected         = konfluxv1beta2.NudgeConfigConditionForceFireRejected
+	NudgeConfigConditionForceFireIgnored          = konfluxv1beta2.NudgeConfigConditionForceFireIgnored
+	NudgeConfigConditionBatchBlocked              = konfluxv1beta2.NudgeConfigConditionBatchBlocked
+	NudgeConfigConditionPipelineRunOutcomeUnknown = konfluxv1beta2.NudgeConfigConditionPipelineRunOutcomeUnknown
+	BatchPhaseAccumulating                        = konfluxv1beta2.BatchPhaseAccumulating
+	BatchPhaseBlocked                             = konfluxv1beta2.BatchPhaseBlocked
+	BatchPhaseFiring                              = konfluxv1beta2.BatchPhaseFiring
+	BatchPhaseFailed                              = konfluxv1beta2.BatchPhaseFailed
+	BatchPhaseCompleted                           = konfluxv1beta2.BatchPhaseCompleted
 )
 
 type NudgeModeType = konfluxv1beta2.NudgeModeType
@@ -46,6 +47,7 @@ type BatchPolicy = konfluxv1beta2.BatchPolicy
 type TargetConfig = konfluxv1beta2.TargetConfig
 type Actions = konfluxv1beta2.Actions
 type ForceFireAction = konfluxv1beta2.ForceFireAction
+type ForceFireReceipt = konfluxv1beta2.ForceFireReceipt
 type NudgeConfigSpec = konfluxv1beta2.NudgeConfigSpec
 type BatchPhase = konfluxv1beta2.BatchPhase
 type AccumulatedEntry = konfluxv1beta2.AccumulatedEntry
