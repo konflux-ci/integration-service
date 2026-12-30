@@ -92,3 +92,19 @@ func TestEmptyBatchesCannotFireOrRetry(t *testing.T) {
 		t.Fatalf("retryFiringBatch error = %v, want empty-batch error", err)
 	}
 }
+func TestEligibleAccumulatedEntriesKeepsLatestEntryPerSource(t *testing.T) {
+	now := time.Now()
+	batch := &v1beta2.ActiveBatch{Accumulated: []v1beta2.AccumulatedEntry{
+		{From: "source-a", ImageDigest: "sha256:old", CapturedAt: metav1.NewTime(now.Add(-time.Minute))},
+		{From: "source-b", ImageDigest: "sha256:b", CapturedAt: metav1.NewTime(now)},
+		{From: "source-a", ImageDigest: "sha256:new", CapturedAt: metav1.NewTime(now)},
+	}}
+
+	eligible := eligibleAccumulatedEntries(batch)
+	if len(eligible) != 2 {
+		t.Fatalf("eligible entries = %d, want 2", len(eligible))
+	}
+	if eligible[0].From != "source-a" || eligible[0].ImageDigest != "sha256:new" {
+		t.Fatalf("source-a entry = %#v, want latest observation", eligible[0])
+	}
+}

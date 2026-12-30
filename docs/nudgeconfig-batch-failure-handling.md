@@ -25,6 +25,15 @@ flowchart LR
     D -->|eligible sources| R[Create aggregated\nRenovate PipelineRun]
     D -->|none eligible| X[Failed\nno PipelineRun]
     R --> I[Firing]
+    I -->|succeeds| C[Completed]
+    I -->|fails| Y{retry budget remains?}
+    Y -->|yes| R
+    Y -->|no| X
+    FF[forceFire action] --> CL[Claim request with receipt]
+    CL -->|eligible batch| R
+    CL -->|invalid, completed, or expired batch| IG[Rejected or Ignored receipt]
+    X -->|forceFire eligible| MR[Increment manualRecoveryGeneration\nreset delivery retry budgets]
+    MR --> R
 ```
 
 ## Invariants and policy
@@ -48,6 +57,23 @@ flowchart LR
 - Once a batch is `Firing`, later source observations are collected by the
   next accepting batch. The selected firing payload is therefore stable across
   retries and controller restart recovery.
+- A `forceFire` request is first bound to a batch by a durable receipt. It is
+  consumed only after an `Applied`, `Rejected`, or `Ignored` disposition is
+  persisted. Replaced actions are `Superseded` and remain for the next
+  reconcile; a claimed batch that expires before delivery is `Ignored` rather
+  than silently redirected to a newer batch.
+- A force-fire of a `Failed` batch begins a distinct manual recovery: it
+  increments `manualRecoveryGeneration`, clears the prior PipelineRun identity,
+  and resets both delivery and creation retry counters. The new generation is
+  included in the deterministic PipelineRun name, so it cannot adopt the
+  terminal run from the failed attempt.
+- A missing firing PipelineRun has an unknown outcome and does not consume the
+  delivery retry budget. The controller rechecks firing batches every five
+  seconds, allowing a delayed cache or API observation to recover without
+  creating a duplicate delivery.
+- Retryable PipelineRun creation failures return the batch to `Accumulating`
+  and defer the next attempt by five seconds. This keeps the bounded creation
+  retry budget from becoming an immediate API retry loop.
 
 ## Implementation boundaries
 
