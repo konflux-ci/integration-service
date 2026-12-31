@@ -74,7 +74,6 @@ func SetupIntegrationTestScenarioWebhookWithManager(mgr ctrl.Manager) error {
 // IntegrationTestScenarioCustomValidator is a webhook handler and does not need deepcopy methods.
 // +k8s:deepcopy-gen=false
 type IntegrationTestScenarioCustomValidator struct {
-	// TODO(user): Add more fields as needed for validation
 }
 
 // IntegrationTestScenarioCustomDefaulter is a webhook handler and does not need deepcopy methods.

@@ -54,7 +54,6 @@ func SetupSnapshotWebhookWithManager(mgr ctrl.Manager) error {
 // +k8s:deepcopy-gen=false
 type SnapshotCustomValidator struct {
 	Client client.Client
-	// TODO(user): Add more fields as needed for validation
 }
 
 // +kubebuilder:webhook:path=/validate-appstudio-redhat-com-v1alpha1-snapshot,mutating=false,failurePolicy=fail,sideEffects=None,groups=appstudio.redhat.com,resources=snapshots,verbs=create;update;delete,versions=v1alpha1,name=vsnapshot.kb.io,admissionReviewVersions=v1
