@@ -103,7 +103,7 @@ type ObjectLoader interface {
 	GetComponentGroupsContainingComponentGroup(ctx context.Context, c client.Client, childComponentGroup *konfluxv1beta2.ComponentGroup) ([]konfluxv1beta2.ComponentGroup, error)
 	GetAllComponentGroupsInNamespace(ctx context.Context, c client.Client, namespace string) ([]konfluxv1beta2.ComponentGroup, error)
 	GetNestedComponentGroupsForComponentGroup(ctx context.Context, c client.Client, componentGroup *konfluxv1beta2.ComponentGroup) ([]konfluxv1beta2.ComponentGroup, error)
-	GetNudgeConfigForNamespace(ctx context.Context, c client.Client, namespace string) (*konfluxv1beta2.NudgeConfig, error)
+	GetNudgeConfigForNamespace(ctx context.Context, c client.Reader, namespace string) (*konfluxv1beta2.NudgeConfig, error)
 	GetSecret(ctx context.Context, c client.Client, name, namespace string) (*corev1.Secret, error)
 	GetServiceAccount(ctx context.Context, c client.Client, name, namespace string) (*corev1.ServiceAccount, error)
 	GetAllRepositoriesInNamespace(ctx context.Context, c client.Client, namespace string) (*[]pacv1alpha1.Repository, error)
@@ -1170,7 +1170,7 @@ func (l *loader) GetAllComponentGroupsInNamespace(ctx context.Context, c client.
 }
 
 // GetNudgeConfigForNamespace returns the NudgeConfig singleton from the given namespace.
-func (l *loader) GetNudgeConfigForNamespace(ctx context.Context, c client.Client, namespace string) (*konfluxv1beta2.NudgeConfig, error) {
+func (l *loader) GetNudgeConfigForNamespace(ctx context.Context, c client.Reader, namespace string) (*konfluxv1beta2.NudgeConfig, error) {
 	nudgeConfig := &konfluxv1beta2.NudgeConfig{}
 	err := c.Get(ctx, types.NamespacedName{
 		Namespace: namespace,

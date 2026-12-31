@@ -142,11 +142,11 @@ Verify that active batches survive an integration-service controller restart.
 1. Wait for a batch to be `Firing`, then delete its
    `.status.activeBatches[].nudgePipelineRun`.
 2. Restart the controller by scaling it down and back up.
-3. Confirm the batch stays `Firing`, its `retryCount` increments, and its
-   `nudgePipelineRun` changes to the `-retry1` PipelineRun. If the controller
-   crashed after creating that retry but before patching status, the next
-   reconciliation adopts the existing retry PipelineRun instead of creating a
-   duplicate.
+3. Confirm the batch stays `Firing` with the same PipelineRun identity and
+   retry count. A missing PipelineRun has an unknown outcome, so the controller
+   rechecks it rather than creating a potentially duplicate delivery. If it
+   remains missing through the hard deadline, the batch becomes `Failed`.
+   Investigate the original outcome before requesting a recovery delivery.
 
 List PipelineRuns carrying a batch ID annotation:
 

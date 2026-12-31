@@ -587,7 +587,7 @@ func (l *mockLoader) GetNestedComponentGroupsForComponentGroup(ctx context.Conte
 }
 
 // GetNudgeConfigForNamespace returns the resource and error passed as values of the context.
-func (l *mockLoader) GetNudgeConfigForNamespace(ctx context.Context, c client.Client, namespace string) (*v1beta2.NudgeConfig, error) {
+func (l *mockLoader) GetNudgeConfigForNamespace(ctx context.Context, c client.Reader, namespace string) (*v1beta2.NudgeConfig, error) {
 	if ctx.Value(NudgeConfigContextKey) == nil {
 		return l.loader.GetNudgeConfigForNamespace(ctx, c, namespace)
 	}

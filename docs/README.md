@@ -8,7 +8,9 @@
 
 ## Operational docs
 - [Distributed tracing](https://github.com/konflux-ci/integration-service/blob/main/docs/tracing.md)
-- [NudgeConfig batch failure handling](nudgeconfig-batch-failure-handling.md)
+- [NudgeConfig batch failure handling and recovery](nudgeconfig-batch-failure-handling.md)
+- [Nudge batch restart recovery](nudge-batch-restart-recovery-runbook.md)
+- [NudgeConfig footprint budget](nudgeconfig-footprint.md)
 
 ## Creating or editing Mermaid diagrams
 

@@ -72,6 +72,9 @@ const (
 	// nudgeCreateRetryDelay is the base delay before the nudge is set up again after a failed
 	// attempt; the n-th retry waits n times as long, which gives a quota problem time to clear.
 	nudgeCreateRetryDelay = time.Minute
+
+	// Waiting builds retain their finalizer until older removed-policy work drains.
+	nudgeDrainRetryDelay = 5 * time.Second
 )
 
 // getNudgeTargetsGithubAppFn resolves GitHub App nudge targets. Replaced in tests.
@@ -87,6 +90,7 @@ type Adapter struct {
 	loader          loader.ObjectLoader
 	logger          h.IntegrationLogger
 	client          client.Client
+	apiReader       client.Reader
 	context         context.Context
 	status          status.StatusInterface
 }
@@ -213,7 +217,7 @@ func (a *Adapter) EnsureNudgePipelineRunsExist() (controller.OperationResult, er
 		return a.RecordFailedBatchedNudgeBuilds()
 	}
 
-	nudgeConfig, err := a.loader.GetNudgeConfigForNamespace(a.context, a.client, a.pipelineRun.Namespace)
+	nudgeConfig, err := a.readNudgeConfigForNudging()
 	if err != nil {
 		if clienterrors.IsNotFound(err) {
 			return controller.ContinueProcessing()
@@ -315,6 +319,22 @@ func (a *Adapter) EnsureNudgePipelineRunsExist() (controller.OperationResult, er
 	}
 	if a.pipelineRun.GetDeletionTimestamp() != nil {
 		return controller.ContinueProcessing()
+	}
+
+	// Re-read the current configuration after protecting the build. A policy
+	// change during reconciliation must be reclassified on the next pass.
+	latestNudgeConfig, err := a.readNudgeConfigForNudging()
+	if err != nil {
+		return controller.RequeueWithError(fmt.Errorf("refreshing NudgeConfig before nudging: %w", err))
+	}
+	if latestNudgeConfig.UID != nudgeConfig.UID || latestNudgeConfig.Generation != nudgeConfig.Generation {
+		return controller.RequeueAfter(nudgeDrainRetryDelay, nil)
+	}
+	for _, target := range immediateComponents {
+		if nudging.HasPolicyRemovalDrain(latestNudgeConfig, target.Name) {
+			a.logger.Info("Waiting for removed-policy batch to drain before immediate nudge", "target", target.Name)
+			return controller.RequeueAfter(nudgeDrainRetryDelay, nil)
+		}
 	}
 
 	var processedNames []string
@@ -445,6 +465,19 @@ func (a *Adapter) EnsureNudgePipelineRunsExist() (controller.OperationResult, er
 	a.emitNudgeCredentialsUnavailableEvents(undeliveredComponents)
 
 	return a.requeueForActiveNudgeBatches(nudgeConfig)
+}
+
+// readNudgeConfigForNudging uses an authoritative read for routing and drain
+// ordering; informer lag must not hide captured work from immediate delivery.
+func (a *Adapter) readNudgeConfigForNudging() (*v1beta2.NudgeConfig, error) {
+	if a.apiReader == nil {
+		return a.loader.GetNudgeConfigForNamespace(a.context, a.client, a.pipelineRun.Namespace)
+	}
+	config, err := a.loader.GetNudgeConfigForNamespace(a.context, a.apiReader, a.pipelineRun.Namespace)
+	if err != nil {
+		return nil, fmt.Errorf("reading current NudgeConfig: %w", err)
+	}
+	return config, nil
 }
 
 // nudgeCredentialsRetryWindowExpired reports whether the build PipelineRun finished more than
@@ -593,7 +626,7 @@ func (a *Adapter) RecordFailedBatchedNudgeBuilds() (controller.OperationResult, 
 		return controller.ContinueProcessing()
 	}
 
-	nudgeConfig, err := a.loader.GetNudgeConfigForNamespace(a.context, a.client, a.pipelineRun.Namespace)
+	nudgeConfig, err := a.readNudgeConfigForNudging()
 	if err != nil {
 		if clienterrors.IsNotFound(err) {
 			return controller.ContinueProcessing()

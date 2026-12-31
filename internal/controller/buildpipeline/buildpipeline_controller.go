@@ -41,8 +41,9 @@ import (
 // Reconciler reconciles a build PipelineRun object
 type Reconciler struct {
 	client.Client
-	Log    logr.Logger
-	Scheme *runtime.Scheme
+	APIReader client.Reader
+	Log       logr.Logger
+	Scheme    *runtime.Scheme
 }
 
 // NewIntegrationReconciler creates and returns a Reconciler.
@@ -191,6 +192,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		adapter = NewAdapter(ctx, pipelineRun, componentName, componentGroups, logger, loader, r.Client)
 	}
 
+	adapter.apiReader = r.APIReader
+
 	return controller.ReconcileHandler([]controller.Operation{
 		adapter.EnsurePipelineIsFinalized,
 		adapter.EnsurePRSnapshotAnnotatedForMergedPR,
@@ -221,7 +224,9 @@ type AdapterInterface interface {
 
 // SetupController creates a new Integration controller and adds it to the Manager.
 func SetupController(manager ctrl.Manager, log *logr.Logger) error {
-	return setupControllerWithManager(manager, NewIntegrationReconciler(manager.GetClient(), log, manager.GetScheme()))
+	reconciler := NewIntegrationReconciler(manager.GetClient(), log, manager.GetScheme())
+	reconciler.APIReader = manager.GetAPIReader()
+	return setupControllerWithManager(manager, reconciler)
 }
 
 // setupCache indexes fields for each of the resources used in the build pipeline adapter in those cases where

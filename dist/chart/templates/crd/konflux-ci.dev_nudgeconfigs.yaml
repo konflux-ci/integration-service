@@ -356,6 +356,19 @@ spec:
                         first created.
                       format: date-time
                       type: string
+                    creationRetryCount:
+                      description: |-
+                        CreationRetryCount is the number of retryable failures before the batch nudge
+                        PipelineRun was created. It is separate from RetryCount, which tracks completed
+                        delivery attempts.
+                      format: int32
+                      type: integer
+                    drainPending:
+                      description: |-
+                        DrainPending records that policy-removal delivery was reserved before the
+                        PipelineRun was created. It preserves the selected payload and identity
+                        across API failures and controller restarts.
+                      type: boolean
                     failed:
                       description: Failed is the list of build events that could not
                         be accumulated into this batch.
@@ -406,6 +419,14 @@ spec:
                         immediately once unblocked rather than being abandoned.
                       format: date-time
                       type: string
+                    manualRecoveryGeneration:
+                      description: |-
+                        ManualRecoveryGeneration identifies the current operator-requested delivery
+                        generation. It is incremented when forceFire reopens an exhausted failed
+                        batch, giving that recovery a stable PipelineRun identity and a fresh retry
+                        budget across controller restarts.
+                      format: int32
+                      type: integer
                     message:
                       description: Message provides additional human-readable context
                         about the current batch state.
@@ -455,6 +476,8 @@ spec:
                   - StaleReferences: True when spec.nudges reference missing Components (set by the build pipeline controller).
                   - BatchDefaultsSupported: False with reason NotImplemented when spec.batchDefaults is set but not yet applied.
                     The validating webhook also warns on create/update when batchDefaults is present.
+                  - BatchBlocked: True while any active batch is in Blocked phase under failurePolicy Block (ADR 0072).
+                  - OrphanedTargetConfig: True when a target configuration has no incoming nudge.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -510,11 +533,53 @@ spec:
                   - type
                   type: object
                 type: array
+              forceFireReceipt:
+                description: |-
+                  ForceFireReceipt binds an in-flight forceFire action to its selected batch.
+                  It is controller-owned status rather than a GitOps-owned annotation.
+                properties:
+                  batchID:
+                    type: string
+                  disposition:
+                    type: string
+                  message:
+                    type: string
+                  request:
+                    type: string
+                required:
+                - request
+                type: object
               lastValidationTime:
                 description: LastValidationTime is the timestamp of the last successful
                   validation of the nudge graph.
                 format: date-time
                 type: string
+              missingReferences:
+                description: |-
+                  MissingReferences lists the spec.nudges references whose Components no longer
+                  exist in the namespace, as structured from/to lists so consumers do not have
+                  to parse the StaleReferences condition message.
+                  Entries are component names, or component/version when the reference is
+                  version-scoped, deduplicated. The field is omitted when there are no stale
+                  references: absence of the field means all references are valid.
+                  Like the StaleReferences condition, it is refreshed by the build pipeline
+                  controller when it reconciles a build PipelineRun in the namespace.
+                properties:
+                  from:
+                    description: From lists the missing 'from' component references.
+                    items:
+                      type: string
+                    maxItems: 4096
+                    type: array
+                    x-kubernetes-list-type: set
+                  to:
+                    description: To lists the missing 'to' component references.
+                    items:
+                      type: string
+                    maxItems: 4096
+                    type: array
+                    x-kubernetes-list-type: set
+                type: object
             type: object
         type: object
         x-kubernetes-validations:
