@@ -719,8 +719,17 @@ var _ = Describe("Snapshot creation functions", Ordered, func() {
 	})
 
 	It("Ensures a result with invalid image digest will return an error", func() {
-		// TODO: update or delete depending on result of slack discussion
-		Expect(true).To(BeTrue())
+		invalidPipelineRun := buildPipelineRun.DeepCopy()
+		for i := range invalidPipelineRun.Status.Results {
+			if invalidPipelineRun.Status.Results[i].Name == tektonconsts.PipelineRunImageDigestParamName {
+				invalidPipelineRun.Status.Results[i].Value = *tektonv1.NewStructuredValues("invalidDigest")
+			}
+		}
+
+		snapshotComponent, err := GetSnapshotComponentFromBuildPLR(invalidPipelineRun, componentName, logger)
+		Expect(snapshotComponent).To(BeZero())
+		Expect(err).To(HaveOccurred())
+		Expect(helpers.IsInvalidImageDigestError(err)).To(BeTrue())
 	})
 
 	Context("Testing flattenSnapshotComponentsMap()", func() {
