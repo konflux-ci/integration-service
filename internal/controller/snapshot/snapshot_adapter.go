@@ -965,7 +965,7 @@ func (a *Adapter) handleReleaseError(err error, message string) (controller.Oper
 
 // EnsureOverrideSnapshotValid is an operation that ensure the manually created override snapshot have valid
 // digest and git source in snapshotComponents, mark it as invalid otherwise
-// TODO: migrate to snapshot package for ComponentGroup version
+// TODO: remove the application-specific branch when the Application model is deprecated
 func (a *Adapter) EnsureOverrideSnapshotValid() (controller.OperationResult, error) {
 	if !gitops.IsOverrideSnapshot(a.snapshot) {
 		a.logger.Info("The snapshot was not override snapshot, skipping")

@@ -80,7 +80,6 @@ func UpdateGCLEntry(ctx context.Context, adapterClient client.Client, componentG
 	log := log.FromContext(ctx)
 	patch := client.MergeFromWithOptions(componentGroup.DeepCopy(), client.MergeFromWithOptimisticLock{})
 
-	// TODO: add mutating webhook for ComponentGroups that adds blank GCL item when component is added to components list and removes existing GCL entry when component is removed from components list
 	// Find matching GCL entry for ComponentVersion
 	replaced := false
 	for i, entry := range componentGroup.Status.GlobalCandidateList {
@@ -104,7 +103,6 @@ func UpdateGCLEntry(ctx context.Context, adapterClient client.Client, componentG
 		return fmt.Errorf("could not find ComponentVersion '%s',%s' in ComponentGroup '%s'", newEntry.Name, newEntry.Version, componentGroup.Name)
 	}
 
-	// TODO: support optimistic locking
 	err := adapterClient.Status().Patch(ctx, componentGroup, patch)
 	if err != nil {
 		log.Error(err, "Failed to updated GCL entry for ComponentVersion", "componentGroup", componentGroup.Name, "component.Name", newEntry.Name, "component.Version", newEntry.Version)
