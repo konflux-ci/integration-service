@@ -3868,57 +3868,145 @@ var _ = Describe("Pipeline Adapter", Ordered, func() {
 		})
 	})
 
-	// TODO: Duplicate for ComponentGroup (maybe)
-	When("build pipelineRun succdeds and is signed", func() {
+	When("build pipelineRun succeeds and is signed for a ComponentGroup", func() {
+		var (
+			componentGroup *konfluxv1beta2.ComponentGroup
+			pipelineRun    *tektonv1.PipelineRun
+			fakeClient     client.Client
+		)
+
 		BeforeEach(func() {
-			Expect(metadata.DeleteLabel(buildPipelineRun, tektonconsts.PipelineAsCodePullRequestLabel)).ShouldNot(HaveOccurred())
-			adapter = createAdapter()
-			//adapter.context = toolkit.GetMockedContext(ctx, []toolkit.MockData{
-			//	{
-			//		ContextKey: loader.ApplicationContextKey,
-			//		Resource:   hasApp,
-			//	},
-			//	{
-			//		ContextKey: loader.ComponentContextKey,
-			//		Resource:   hasComp,
-			//	},
-			//	{
-			//		ContextKey: loader.GetPipelineRunContextKey,
-			//		Resource:   buildPipelineRun,
-			//	},
-			//	{
-			//		ContextKey: loader.ApplicationComponentsContextKey,
-			//		Resource:   []applicationapiv1alpha1.Component{*hasComp},
-			//	},
-			//})
+			startTime := metav1.NewTime(time.Now().Truncate(time.Second))
+			previousBuildTime := metav1.NewTime(startTime.Add(-time.Hour))
+
+			componentGroup = &konfluxv1beta2.ComponentGroup{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "component-group-gcl-test",
+					Namespace: "default",
+				},
+				Spec: konfluxv1beta2.ComponentGroupSpec{
+					Components: []konfluxv1beta2.ComponentReference{
+						{
+							Name: hasComp.Name,
+							ComponentVersion: konfluxv1beta2.ComponentVersionReference{
+								Name:     "v1",
+								Revision: "main",
+							},
+						},
+					},
+				},
+				Status: konfluxv1beta2.ComponentGroupStatus{
+					GlobalCandidateList: []konfluxv1beta2.ComponentState{
+						{
+							Name:                  hasComp.Name,
+							Version:               "v1",
+							URL:                   SampleRepoLink,
+							LastPromotedImage:     "old-image",
+							LastPromotedCommit:    "old-commit",
+							LastPromotedBuildTime: &previousBuildTime,
+						},
+					},
+				},
+			}
+
+			pipelineRun = &tektonv1.PipelineRun{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "build-pipeline-run-gcl-test",
+					Namespace: "default",
+					Labels: map[string]string{
+						tektonconsts.PipelineAsCodeEventTypeLabel:     gitops.PipelineAsCodePushType,
+						tektonconsts.PipelineRunComponentVersionLabel: "v1",
+						tektonconsts.PipelineRunComponentLabel:        hasComp.Name,
+					},
+					Annotations: map[string]string{
+						tektonconsts.PipelineRunChainsSignedAnnotation: "true",
+					},
+				},
+				Status: tektonv1.PipelineRunStatus{
+					PipelineRunStatusFields: tektonv1.PipelineRunStatusFields{
+						StartTime: &startTime,
+						Results: []tektonv1.PipelineRunResult{
+							{
+								Name:  "IMAGE_DIGEST",
+								Value: *tektonv1.NewStructuredValues(SampleDigest),
+							},
+							{
+								Name:  "IMAGE_URL",
+								Value: *tektonv1.NewStructuredValues(SampleImageWithoutDigest),
+							},
+							{
+								Name:  "CHAINS-GIT_URL",
+								Value: *tektonv1.NewStructuredValues(SampleRepoLink),
+							},
+							{
+								Name:  "CHAINS-GIT_COMMIT",
+								Value: *tektonv1.NewStructuredValues(SampleCommit),
+							},
+						},
+					},
+					Status: v1.Status{
+						Conditions: v1.Conditions{
+							{
+								Type:   apis.ConditionSucceeded,
+								Status: "True",
+								Reason: "Completed",
+							},
+						},
+					},
+				},
+			}
+
+			fakeClient = fake.NewClientBuilder().
+				WithScheme(clientsetscheme.Scheme).
+				WithStatusSubresource(&konfluxv1beta2.ComponentGroup{}).
+				WithObjects(componentGroup, pipelineRun).
+				Build()
+
+			adapter = NewAdapter(ctx, pipelineRun, hasComp.Name, &[]konfluxv1beta2.ComponentGroup{*componentGroup}, logger, loader.NewMockLoader(), fakeClient)
+			adapter.context = ctx
 		})
 
-		It("Ensure Global Candidate List can be updated when componet has not updated GCL", func() {
+		It("updates the ComponentGroup global candidate list when the build is newer than the existing entry", func() {
 			result, err := adapter.EnsureGlobalCandidateImageUpdated()
-			Expect(!result.CancelRequest && err == nil).To(BeTrue())
-			Eventually(func() bool {
-				_ = k8sClient.Get(ctx, types.NamespacedName{
-					Name:      buildPipelineRun.Name,
-					Namespace: buildPipelineRun.Namespace,
-				}, buildPipelineRun)
-				return tekton.IsBuildPLRMarkedAsAddedToGlobalCandidateList(buildPipelineRun)
-			}, time.Second*15).Should(BeTrue())
-		})
-
-		It("Ensure Global Candidate List can be updated when component has older lastbuilttime annotation", func() {
-			err := gitops.AnnotateComponent(ctx, hasComp, gitops.BuildPipelineLastBuiltTime, strconv.FormatInt(time.Now().Add(time.Hour*-12).Unix(), 10), k8sClient)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(tekton.IsBuildPLRMarkedAsAddedToGlobalCandidateList(buildPipelineRun)).To(BeFalse())
-			adapter.component = hasComp
+			Expect(result.CancelRequest).To(BeFalse())
+
+			updatedGroup := &konfluxv1beta2.ComponentGroup{}
+			Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(componentGroup), updatedGroup)).To(Succeed())
+			Expect(updatedGroup.Status.GlobalCandidateList).To(HaveLen(1))
+			entry := updatedGroup.Status.GlobalCandidateList[0]
+			Expect(entry.Name).To(Equal(hasComp.Name))
+			Expect(entry.Version).To(Equal("v1"))
+			Expect(entry.URL).To(Equal(SampleRepoLink))
+			Expect(entry.LastPromotedCommit).To(Equal(SampleCommit))
+			Expect(entry.LastPromotedImage).To(Equal(SampleImage))
+			Expect(entry.LastPromotedBuildTime).NotTo(BeNil())
+			Expect(entry.LastPromotedBuildTime.Time).To(BeTemporally("==", pipelineRun.Status.StartTime.Time))
+
+			updatedPipelineRun := &tektonv1.PipelineRun{}
+			Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(pipelineRun), updatedPipelineRun)).To(Succeed())
+			Expect(tekton.IsBuildPLRMarkedAsAddedToGlobalCandidateList(updatedPipelineRun)).To(BeTrue())
+		})
+
+		It("does not overwrite the ComponentGroup global candidate list when the existing entry is newer", func() {
+			newerBuildTime := metav1.NewTime(pipelineRun.Status.StartTime.Truncate(time.Second).Add(time.Hour))
+			currentGroup := &konfluxv1beta2.ComponentGroup{}
+			Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(componentGroup), currentGroup)).To(Succeed())
+			currentGroup.Status.GlobalCandidateList[0].LastPromotedBuildTime = &newerBuildTime
+			currentGroup.Status.GlobalCandidateList[0].LastPromotedImage = "newer-image"
+			Expect(fakeClient.Status().Update(ctx, currentGroup)).To(Succeed())
+
 			result, err := adapter.EnsureGlobalCandidateImageUpdated()
-			Expect(!result.CancelRequest && err == nil).To(BeTrue())
-			Eventually(func() bool {
-				_ = k8sClient.Get(ctx, types.NamespacedName{
-					Name:      buildPipelineRun.Name,
-					Namespace: buildPipelineRun.Namespace,
-				}, buildPipelineRun)
-				return tekton.IsBuildPLRMarkedAsAddedToGlobalCandidateList(buildPipelineRun)
-			}, time.Second*15).Should(BeTrue())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.CancelRequest).To(BeFalse())
+
+			updatedGroup := &konfluxv1beta2.ComponentGroup{}
+			Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(componentGroup), updatedGroup)).To(Succeed())
+			Expect(updatedGroup.Status.GlobalCandidateList).To(HaveLen(1))
+			entry := updatedGroup.Status.GlobalCandidateList[0]
+			Expect(entry.LastPromotedImage).To(Equal("newer-image"))
+			Expect(entry.LastPromotedBuildTime).NotTo(BeNil())
+			Expect(entry.LastPromotedBuildTime.Time).To(BeTemporally("==", newerBuildTime.Time))
 		})
 	})
 
