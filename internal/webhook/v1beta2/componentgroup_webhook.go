@@ -48,7 +48,6 @@ func SetupComponentGroupWebhookWithManager(mgr ctrl.Manager) error {
 // +k8s:deepcopy-gen=false
 type ComponentGroupCustomValidator struct {
 	Client client.Client
-	// TODO(user): Add more fields as needed for validation
 }
 
 // +kubebuilder:webhook:path=/validate-konflux-ci-dev-v1beta2-componentgroup,mutating=false,failurePolicy=fail,sideEffects=None,groups=konflux-ci.dev,resources=componentgroups,verbs=create;update;delete,versions=v1beta2,name=vcomponentgroup.kb.io,admissionReviewVersions=v1
