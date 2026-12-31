@@ -89,4 +89,44 @@ var _ = Describe("Orphaned target condition", func() {
 		}).Build()
 		Expect(SyncOrphanedTargetConfigCondition(ctx, broken, config)).To(MatchError(ContainSubstring("status unavailable")))
 	})
+	It("keeps the condition stable across repeated reconciles and reordered targets", func() {
+		patches := 0
+		c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(config).WithObjects(config).WithInterceptorFuncs(interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, c client.Client, subresource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				patches++
+				return c.SubResource(subresource).Patch(ctx, obj, patch, opts...)
+			},
+		}).Build()
+		key := client.ObjectKeyFromObject(config)
+		Expect(SyncOrphanedTargetConfigCondition(ctx, c, config)).To(Succeed())
+		current := &v1beta2.NudgeConfig{}
+		Expect(c.Get(ctx, key, current)).To(Succeed())
+		initial := *meta.FindStatusCondition(current.Status.Conditions, v1beta2.NudgeConfigConditionOrphanedTargetConfig)
+		Expect(initial.Status).To(Equal(metav1.ConditionTrue))
+		Expect(patches).To(Equal(1))
+		Expect(SyncOrphanedTargetConfigCondition(ctx, c, current)).To(Succeed())
+		Expect(patches).To(Equal(1))
+
+		current.Spec.TargetConfig[0], current.Spec.TargetConfig[1] = current.Spec.TargetConfig[1], current.Spec.TargetConfig[0]
+		Expect(c.Update(ctx, current)).To(Succeed())
+		Expect(SyncOrphanedTargetConfigCondition(ctx, c, current)).To(Succeed())
+		Expect(c.Get(ctx, key, current)).To(Succeed())
+		condition := meta.FindStatusCondition(current.Status.Conditions, v1beta2.NudgeConfigConditionOrphanedTargetConfig)
+		Expect(condition.Message).To(Equal(initial.Message))
+		Expect(condition.LastTransitionTime).To(Equal(initial.LastTransitionTime))
+
+		// Removing one policy keeps the other orphan visible, and connecting it clears the condition.
+		current.Spec.TargetConfig = []v1beta2.TargetConfig{{Target: "z"}, {Target: "connected"}}
+		Expect(c.Update(ctx, current)).To(Succeed())
+		Expect(SyncOrphanedTargetConfigCondition(ctx, c, current)).To(Succeed())
+		Expect(c.Get(ctx, key, current)).To(Succeed())
+		condition = meta.FindStatusCondition(current.Status.Conditions, v1beta2.NudgeConfigConditionOrphanedTargetConfig)
+		Expect(condition.Message).To(Equal("targets without incoming nudges: z"))
+		Expect(condition.LastTransitionTime).To(Equal(initial.LastTransitionTime))
+		current.Spec.Nudges = append(current.Spec.Nudges, v1beta2.NudgeRelationship{To: v1beta2.ComponentVersion{Component: "z"}})
+		Expect(c.Update(ctx, current)).To(Succeed())
+		Expect(SyncOrphanedTargetConfigCondition(ctx, c, current)).To(Succeed())
+		Expect(c.Get(ctx, key, current)).To(Succeed())
+		Expect(meta.FindStatusCondition(current.Status.Conditions, v1beta2.NudgeConfigConditionOrphanedTargetConfig)).To(BeNil())
+	})
 })
